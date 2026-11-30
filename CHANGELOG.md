@@ -2,6 +2,15 @@
 
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **`#[plugin_interface]` vtable code passes clippy in the host crate.** The
+  vtable constructor now uses field shorthand (no `redundant_field_names`)
+  and allows `too_many_arguments`, since it takes one argument per method.
+  Host crates can drop their own allows of these two lints (FIDIUS-T-0204).
+
 ## 0.5.9 — egress response hook: observation + bounded auth-retry (FIDIUS-I-0035)
 
 ### Added

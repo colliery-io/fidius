@@ -273,7 +273,7 @@ fn generate_vtable(ir: &InterfaceIR) -> TokenStream {
             if m.optional_since.is_some() {
                 quote! { #name: Some(#name) }
             } else {
-                quote! { #name: #name }
+                quote! { #name }
             }
         })
         .collect();
@@ -284,6 +284,7 @@ fn generate_vtable(ir: &InterfaceIR) -> TokenStream {
             #(#fields,)*
         }
 
+        #[allow(clippy::too_many_arguments)]
         pub const fn #constructor_name(#(#params),*) -> #vtable_name {
             #vtable_name {
                 #(#field_assigns,)*
