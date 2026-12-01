@@ -2,7 +2,44 @@
 
 # Changelog
 
-## Unreleased
+## 0.5.11 — async calls across the plugin boundary (COLLIERY-I-0695)
+
+Hosts can await plugin calls on native, WASM and Python plugins, with
+cancel on drop, and WASM guests can export async methods on WASI 0.3. ADR
+FIDIUS-A-0012; initiative COLLIERY-I-0695.
+
+### Compatibility
+
+The plugin ABI does not change: `ABI_VERSION` is still 500, interface hashes
+do not change, and every 0.5.x plugin (native and WASM) loads.
+
+The Rust API of the crates has breaking changes. Cargo treats 0.5.11 as
+compatible with 0.5.10, so check host code that uses these before an update:
+
+- `fidius_core::async_runtime::FIDIUS_RUNTIME` is removed. Use
+  `async_runtime::handle()` or `async_runtime::block_on()`.
+- The `library` field of `LoadedPlugin` and `LoadedLibrary` is now
+  `Arc<PluginLibrary>` (was `Arc<libloading::Library>`). `PluginLibrary`
+  derefs to `libloading::Library`: code that uses the field compiles; code
+  that names the old type does not.
+- `PluginDescriptor` has three new fields at its end. Code that builds one
+  with a struct literal (not through the macros) does not compile.
+- New variants in enums that are not `#[non_exhaustive]`:
+  `LoadError::AsyncWorkersRefused` and `PythonLoadError::AsyncMethod`. A
+  `match` that lists every variant does not compile.
+- The `wasm` feature of `fidius-host` needs Rust 1.97 or later
+  (wasmtime 51).
+
+Behaviour that changes without a code change:
+
+- A native plugin's async runtime has 1 worker by default (was one per
+  core).
+- A Python plugin with an `async def` method is refused at load.
+- A `.cwasm` file packed before 0.5.11 is not used: the loader compiles the
+  component instead. Repack to get ahead-of-time loading back.
+- A library whose async runtime has started is stopped and unloaded when
+  its last handle drops (on macOS the system keeps a Rust library loaded;
+  its runtime still stops).
 
 ### Added
 
