@@ -71,11 +71,13 @@ pub fn get_registry() -> &'static PluginRegistry {
 /// trait linked into the dylib). Plugins that use no host interface export an
 /// empty registry — the host binds nothing and behavior is unchanged.
 ///
-/// With the `async` feature it also emits the optional
-/// `fidius_set_async_workers` export, through which a host sets the worker
-/// count of the plugin's async runtime (FIDIUS-T-0209). The plugin author can
-/// give a default, from 1 to 256 (without one, and without a host value, the
-/// runtime has 1 worker):
+/// With the `async` feature it also emits two optional exports:
+/// `fidius_set_async_workers`, through which a host sets the worker count of
+/// the plugin's async runtime (FIDIUS-T-0209), and
+/// `fidius_stop_async_runtime`, through which a host stops that runtime
+/// before it unloads the library (FIDIUS-T-0220). The plugin author can give
+/// a default worker count, from 1 to 256 (without one, and without a host
+/// value, the runtime has 1 worker):
 ///
 /// ```ignore
 /// fidius::fidius_plugin_registry!(async_workers = 4);
@@ -114,8 +116,10 @@ macro_rules! __fidius_registry_exports {
 }
 
 /// The optional `fidius_set_async_workers` export (FIDIUS-T-0209): the host
-/// sets the worker count of the plugin's async runtime at load. Only a plugin
-/// built with the `async` feature has a runtime, so only it exports this.
+/// sets the worker count of the plugin's async runtime at load. And the
+/// optional `fidius_stop_async_runtime` export (FIDIUS-T-0220): the host stops
+/// the runtime before it unloads the library. Only a plugin built with the
+/// `async` feature has a runtime, so only it exports these.
 #[cfg(feature = "async")]
 #[doc(hidden)]
 #[macro_export]
@@ -124,6 +128,22 @@ macro_rules! __fidius_async_exports {
         #[no_mangle]
         pub extern "C" fn fidius_set_async_workers(n: u32) -> i32 {
             $crate::async_runtime::set_host_workers(n)
+        }
+
+        /// Stop the plugin's async runtime and join its threads, waiting up
+        /// to `timeout_ms` (FIDIUS-T-0220). 0: stopped (or never started);
+        /// -1: timed out, do not unload. See
+        /// `fidius_core::async_runtime::stop_runtime`.
+        #[no_mangle]
+        pub extern "C" fn fidius_stop_async_runtime(timeout_ms: u32) -> i32 {
+            // A panic must not unwind across the boundary: report it as a
+            // time-out, so the host keeps the library loaded.
+            ::std::panic::catch_unwind(|| {
+                $crate::async_runtime::stop_runtime(::std::time::Duration::from_millis(
+                    timeout_ms as u64,
+                ))
+            })
+            .unwrap_or($crate::async_runtime::RUNTIME_TIMED_OUT)
         }
     };
 }

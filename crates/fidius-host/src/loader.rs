@@ -22,12 +22,15 @@ use fidius_core::descriptor::*;
 use libloading::Library;
 
 use crate::error::LoadError;
+pub use crate::library::PluginLibrary;
 use crate::types::PluginInfo;
 
 /// A loaded plugin library with validated descriptors.
 pub struct LoadedLibrary {
-    /// The dynamically loaded library. Must stay alive while any PluginHandle exists.
-    pub library: Arc<Library>,
+    /// The dynamically loaded library. Must stay alive while any PluginHandle
+    /// exists. When the last reference drops, its async runtime is stopped
+    /// and it is unloaded (see [`PluginLibrary`]).
+    pub library: Arc<PluginLibrary>,
     /// Validated plugin descriptors with owned metadata.
     pub plugins: Vec<LoadedPlugin>,
 }
@@ -47,11 +50,11 @@ pub struct LoadedPlugin {
     /// without re-walking the registry. Valid for the lifetime of `library`.
     pub descriptor: *const PluginDescriptor,
     /// Reference to the library to keep it alive.
-    pub library: Arc<Library>,
+    pub library: Arc<PluginLibrary>,
 }
 
 // SAFETY: vtable and free_buffer point to static data in the loaded library.
-// The Arc<Library> ensures the library stays loaded.
+// The Arc<PluginLibrary> ensures the library stays loaded.
 unsafe impl Send for LoadedPlugin {}
 unsafe impl Sync for LoadedPlugin {}
 
@@ -110,7 +113,7 @@ pub fn load_library(path: &Path) -> Result<LoadedLibrary, LoadError> {
         });
     }
 
-    let library = Arc::new(library);
+    let library = Arc::new(PluginLibrary::new(library, path_str));
 
     // Iterate descriptors and validate each
     let mut plugins = Vec::with_capacity(registry.plugin_count as usize);
@@ -126,7 +129,7 @@ pub fn load_library(path: &Path) -> Result<LoadedLibrary, LoadError> {
 /// Validate a single descriptor and copy to owned types.
 fn validate_descriptor(
     desc: &PluginDescriptor,
-    library: &Arc<Library>,
+    library: &Arc<PluginLibrary>,
 ) -> Result<LoadedPlugin, LoadError> {
     // Check ABI version (a plugin built against a different fidius ABI is rejected
     // at load — pre-1.0, every minor is an ABI break; see ADR-0002).

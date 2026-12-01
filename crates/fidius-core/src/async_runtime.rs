@@ -14,9 +14,15 @@
 
 //! Per-dylib async runtime for plugin methods.
 //!
-//! When the `async` feature is enabled, this module provides a lazily-initialized
-//! tokio runtime shared across all plugin implementations in the dylib.
-//! The generated sync shims call `FIDIUS_RUNTIME.block_on(...)` for async methods.
+//! When the `async` feature is enabled, this module provides a tokio runtime
+//! shared across all plugin implementations in the dylib. It starts at the
+//! first async call. The generated sync shims call [`block_on`] for async
+//! methods.
+//!
+//! The runtime can stop and start again (FIDIUS-T-0220): [`stop_runtime`],
+//! behind the optional `fidius_stop_async_runtime` export, stops it and joins
+//! its threads, so that the host can unload the library. The next async call
+//! starts a new runtime with the same worker count.
 //!
 //! It also runs the native async entry points (FIDIUS-A-0012, FIDIUS-T-0207):
 //! [`start_send`] or [`start_local`] starts a call and gives a handle; the
@@ -91,22 +97,150 @@ pub fn workers_in_effect() -> Option<u32> {
     worker_config().built
 }
 
-/// The shared tokio runtime for this dylib.
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// The dylib's runtime, while it runs. A slot, not a `LazyLock`, so that
+/// [`stop_runtime`] can take it out and a later call can start it again
+/// (FIDIUS-T-0220).
 ///
-/// Initialized on first use. One runtime per dylib, shared across all
-/// plugin implementations. Its worker count: see the module docs.
-pub static FIDIUS_RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> =
-    std::sync::LazyLock::new(|| {
+/// Who holds what: a host thread inside [`block_on`] holds a clone of the
+/// `Arc`, taken under the lock, so [`stop_runtime`] sees it in the strong
+/// count. Runtime threads hold only a `Handle`; the runtime is never dropped
+/// on one of them.
+static RUNTIME: std::sync::Mutex<Option<Arc<tokio::runtime::Runtime>>> =
+    std::sync::Mutex::new(None);
+
+/// Threads of this dylib's runtimes that have started and not yet stopped.
+static LIVE_THREADS: AtomicUsize = AtomicUsize::new(0);
+
+/// A stop timed out once: some thread of an old runtime may still run, and
+/// nothing can join it now. [`stop_runtime`] never reports a stop again.
+static STOP_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Serializes [`stop_runtime`] calls.
+static STOPPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn runtime_slot() -> std::sync::MutexGuard<'static, Option<Arc<tokio::runtime::Runtime>>> {
+    RUNTIME.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The running runtime; starts it on first use, and again after a stop.
+/// Its worker count is fixed the first time and kept after a stop.
+fn runtime() -> Arc<tokio::runtime::Runtime> {
+    let mut slot = runtime_slot();
+    if let Some(rt) = slot.as_ref() {
+        return Arc::clone(rt);
+    }
+    let workers = {
         let mut cfg = worker_config();
-        let workers = cfg.host.or(cfg.author).unwrap_or(1);
+        let workers = cfg.built.or(cfg.host).or(cfg.author).unwrap_or(1);
         cfg.built = Some(workers);
-        drop(cfg);
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(workers as usize)
-            .enable_all()
-            .build()
-            .expect("failed to create fidius async runtime")
-    });
+        workers
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers as usize)
+        .on_thread_start(|| {
+            LIVE_THREADS.fetch_add(1, Ordering::SeqCst);
+        })
+        .on_thread_stop(|| {
+            LIVE_THREADS.fetch_sub(1, Ordering::SeqCst);
+        })
+        .enable_all()
+        .build()
+        .expect("failed to create fidius async runtime");
+    let rt = Arc::new(rt);
+    *slot = Some(Arc::clone(&rt));
+    rt
+}
+
+/// A handle to the dylib's runtime; starts it if it is not running.
+pub fn handle() -> tokio::runtime::Handle {
+    runtime().handle().clone()
+}
+
+/// Run `fut` to its end on the calling thread, with the dylib's runtime
+/// (started if it is not running). The generated sync shim of an `async fn`
+/// calls this. While it runs, [`stop_runtime`] waits.
+pub fn block_on<F: Future>(fut: F) -> F::Output {
+    let rt = runtime();
+    rt.block_on(fut)
+}
+
+/// [`stop_runtime`]: the runtime is stopped and each of its threads has
+/// ended, or it never started.
+pub const RUNTIME_STOPPED: i32 = 0;
+/// [`stop_runtime`]: a thread may still run code of this dylib. Do not
+/// unload it.
+pub const RUNTIME_TIMED_OUT: i32 = -1;
+
+/// Stop the dylib's runtime, behind the optional `fidius_stop_async_runtime`
+/// export (FIDIUS-T-0220). A host calls it before it unloads the library.
+///
+/// It waits up to `timeout` for each `block_on` in progress to return, then
+/// takes the runtime out and shuts it down: tasks are dropped at their next
+/// await point, and the threads must end within the rest of `timeout`.
+///
+/// Gives [`RUNTIME_STOPPED`] only when no thread of a runtime of this dylib
+/// still runs and no `block_on` is in progress (or the runtime never
+/// started). Else [`RUNTIME_TIMED_OUT`]: a thread may still run code of the
+/// dylib, so it must stay loaded. After one time-out it always gives
+/// [`RUNTIME_TIMED_OUT`]: the threads of that runtime can no longer be
+/// joined.
+///
+/// Called on a thread inside this runtime (a worker, a blocking thread, or
+/// inside [`block_on`]), it does nothing and gives [`RUNTIME_TIMED_OUT`]: a
+/// runtime cannot stop from inside itself.
+///
+/// The next async call after a stop starts a new runtime with the same
+/// worker count.
+///
+/// The caller must make sure that no other call into the dylib is in
+/// progress or starts during the stop. The stop leaves thread-locals of the
+/// dylib on the calling thread: call it on a thread that ends before the
+/// unload (glibc and macOS keep a library loaded while a thread with its
+/// thread-local destructors lives).
+pub fn stop_runtime(timeout: Duration) -> i32 {
+    let _one_at_a_time = STOPPING.lock().unwrap_or_else(|e| e.into_inner());
+    if STOP_FAILED.load(Ordering::SeqCst) || tokio::runtime::Handle::try_current().is_ok() {
+        return RUNTIME_TIMED_OUT;
+    }
+    let deadline = Instant::now() + timeout;
+    // Wait until no host thread is inside `block_on`. Clones are taken under
+    // the lock, so the count cannot grow while it is held.
+    let rt = loop {
+        let mut slot = runtime_slot();
+        match slot.as_ref() {
+            None => break None,
+            Some(rt) if Arc::strong_count(rt) == 1 => break slot.take(),
+            Some(_) => {}
+        }
+        drop(slot);
+        if Instant::now() >= deadline {
+            return RUNTIME_TIMED_OUT;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    if let Some(rt) = rt {
+        let rt = Arc::into_inner(rt).expect("the slot held the only reference");
+        let limit = deadline.saturating_duration_since(Instant::now());
+        let shutdown_started = Instant::now();
+        // tokio joins every thread of the runtime when they all end within
+        // `limit`, and none otherwise. It does not say which: a return
+        // before the limit means they were joined.
+        rt.shutdown_timeout(limit);
+        if limit.is_zero() || shutdown_started.elapsed() >= limit {
+            STOP_FAILED.store(true, Ordering::SeqCst);
+            return RUNTIME_TIMED_OUT;
+        }
+    }
+    if LIVE_THREADS.load(Ordering::SeqCst) != 0 {
+        // A runtime started during the stop, against the contract.
+        return RUNTIME_TIMED_OUT;
+    }
+    RUNTIME_STOPPED
+}
 
 use std::ffi::c_void;
 use std::future::Future;
@@ -177,13 +311,14 @@ fn into_handle(call: Call) -> *mut c_void {
 }
 
 /// Start a call whose future is `Send`: it runs as a task of
-/// [`FIDIUS_RUNTIME`], and a cancel aborts it at its next await point.
+/// the dylib's runtime, and a cancel aborts it at its next await point.
 pub fn start_send<F>(fut: F, completion: AsyncCompletionFn, ctx: *mut c_void) -> *mut c_void
 where
     F: Future<Output = Outcome> + Send + 'static,
 {
     let target = Completion { f: completion, ctx };
-    let task = FIDIUS_RUNTIME.spawn(fut);
+    let rt = handle();
+    let task = rt.spawn(fut);
     let call = Call {
         stop: Mutex::new(Stop::Task(task.abort_handle())),
     };
@@ -191,7 +326,7 @@ where
     // once: with the result, the panic, or CANCELLED. The join handle
     // resolves only after the task is dropped, so plugin code of the call has
     // stopped when CANCELLED fires.
-    FIDIUS_RUNTIME.spawn(async move {
+    rt.spawn(async move {
         let outcome = match task.await {
             Ok(outcome) => outcome,
             Err(e) if e.is_panic() => panic_outcome(e.into_panic()),
@@ -204,7 +339,7 @@ where
 
 /// Start a call whose future is not `Send`. Today's sync shim accepts such a
 /// method, so the async entry point must too: the future is made and polled
-/// on one blocking thread of [`FIDIUS_RUNTIME`], and a cancel drops it at its
+/// on one blocking thread of the dylib's runtime, and a cancel drops it at its
 /// next await point. The host thread is still never held.
 pub fn start_local<M, F>(make: M, completion: AsyncCompletionFn, ctx: *mut c_void) -> *mut c_void
 where
@@ -216,9 +351,13 @@ where
     let call = Call {
         stop: Mutex::new(Stop::Signal(tx)),
     };
-    FIDIUS_RUNTIME.spawn_blocking(move || {
+    let rt = handle();
+    // The blocking thread holds a `Handle`, not the runtime: a runtime is
+    // never dropped on one of its own threads.
+    let inner = rt.clone();
+    rt.spawn_blocking(move || {
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            FIDIUS_RUNTIME.block_on(async move {
+            inner.block_on(async move {
                 let fut = make();
                 tokio::select! {
                     biased;

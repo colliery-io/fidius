@@ -18,8 +18,8 @@
     on a blocking thread. It has no real cancel.
   - A call in flight keeps the plugin instance alive until the plugin's
     completion, also after a cancel or a drop of the handle.
-  - A library whose async runtime has started is never unloaded, because
-    its runtime threads run its code.
+  - A library whose async runtime has started is stopped, then unloaded,
+    when its last reference drops (FIDIUS-T-0220, next entry).
   - Errors are the same `CallError` values as the sync call.
   - The soak harness has cases for an async call, a cancelled call and the
     fallback.
@@ -164,8 +164,42 @@
   is FIDIUS-T-0212 (FIDIUS-A-0012, FIDIUS-T-0211).
   The `fidius` facade and `fidius-core` pass the `wasi-p3` feature through.
 
+- **A native plugin library is unloaded safely after its async runtime
+  started (FIDIUS-T-0220).**
+  - With the `async` feature, `fidius_plugin_registry!()` emits a new
+    optional export, `fidius_stop_async_runtime(timeout_ms)`. It stops the
+    plugin's tokio runtime and gives 0 only when each of its threads has
+    ended (or it never started), else -1 (timed out). The next async call
+    starts a new runtime with the same worker count.
+  - When the last reference to a library drops, the host hands it to one
+    host "reaper" thread. The reaper calls the stop, then unloads the
+    library. If the runtime does not stop within 5 s, the library stays
+    loaded for the rest of the process, and the host logs why (`tracing`
+    warning, or stderr without the `tracing` feature). The stop and the
+    unload never run on a plugin thread, also when the completion callback
+    of an async call drops the last reference.
+  - Two loads of one file share one image and one runtime: the runtime stops
+    only when the last of them drops.
+  - A drop of the last reference on a host thread waits for the reaper; a
+    drop inside a completion callback does not.
+  - A plugin without the export (built without `async`, or before this
+    change) is unloaded as before.
+  - On macOS, dyld never unloads an image that has thread-local variables,
+    and every Rust cdylib has them: there the unload is a no-op, with or
+    without this change, but the runtime still stops.
+  - The soak harness has a load-call-unload case for an async plugin
+    (`native_async_load_unload`).
+
 ### Changed
 
+- **Breaking (API): the `library` field of `LoadedLibrary` and of
+  `LoadedPlugin` is now `Arc<PluginLibrary>` (was `Arc<libloading::Library>`)
+  (FIDIUS-T-0220).** `PluginLibrary` derefs to `libloading::Library`, so code
+  that reads the field keeps compiling; code that builds one does not.
+- **`fidius_core::async_runtime::FIDIUS_RUNTIME` is removed (FIDIUS-T-0220).**
+  The runtime can now stop and start again, so it is no static. Use
+  `async_runtime::handle()` or `async_runtime::block_on()`. The generated
+  sync shim of an `async fn` calls `block_on`.
 - **CI runs the macOS tests for releases only.** Pull requests and pushes to
   main test on Linux (`ci.yml`). Each `v*` tag runs the macOS tests (dev and
   release) in `publish.yml`, and crates publish only after they pass.

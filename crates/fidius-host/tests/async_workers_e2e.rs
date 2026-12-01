@@ -71,11 +71,15 @@ fn host(dir: &Path, workers: Option<u32>) -> PluginHost {
 }
 
 /// Load `plugin` and call its async method through the sync shim, which
-/// starts the runtime.
-fn start_runtime(dir: &Path, workers: Option<u32>, plugin: &str, method: usize) {
+/// starts the runtime. Keep the handle while the test probes: when the last
+/// reference drops, the runtime is stopped and the library unloaded
+/// (FIDIUS-T-0220).
+#[must_use]
+fn start_runtime(dir: &Path, workers: Option<u32>, plugin: &str, method: usize) -> PluginHandle {
     let h = PluginHandle::from_loaded(host(dir, workers).load(plugin).expect("load"));
     let v: u64 = h.call_method(method, &(1u64,)).expect("nap");
     assert_eq!(v, 1);
+    h
 }
 
 /// `SoakSlow::nap` in `test-plugin-soak`; `Napper::nap` in the other fixture.
@@ -85,7 +89,7 @@ const NAPPER_NAP: usize = 0;
 #[test]
 fn with_no_setting_the_runtime_has_one_worker() {
     let dir = copy_of(&fixture("test-plugin-soak"));
-    start_runtime(dir.path(), None, "SoakSlowImpl", SOAK_NAP);
+    let _h = start_runtime(dir.path(), None, "SoakSlowImpl", SOAK_NAP);
     assert_eq!(probe(dir.path(), 2), -2);
     assert_eq!(probe(dir.path(), 1), 0);
 }
@@ -93,7 +97,7 @@ fn with_no_setting_the_runtime_has_one_worker() {
 #[test]
 fn the_host_sets_the_count_at_load() {
     let dir = copy_of(&fixture("test-plugin-soak"));
-    start_runtime(dir.path(), Some(3), "SoakSlowImpl", SOAK_NAP);
+    let _h = start_runtime(dir.path(), Some(3), "SoakSlowImpl", SOAK_NAP);
     assert_eq!(probe(dir.path(), 1), -2);
     assert_eq!(probe(dir.path(), 3), 0);
 }
@@ -101,7 +105,7 @@ fn the_host_sets_the_count_at_load() {
 #[test]
 fn the_author_default_applies_without_a_host_value() {
     let dir = copy_of(&fixture("test-plugin-async-workers"));
-    start_runtime(dir.path(), None, "NapperImpl", NAPPER_NAP);
+    let _h = start_runtime(dir.path(), None, "NapperImpl", NAPPER_NAP);
     assert_eq!(probe(dir.path(), 1), -2);
     assert_eq!(probe(dir.path(), 2), 0);
 }
@@ -109,7 +113,7 @@ fn the_author_default_applies_without_a_host_value() {
 #[test]
 fn the_host_value_wins_over_the_author_default() {
     let dir = copy_of(&fixture("test-plugin-async-workers"));
-    start_runtime(dir.path(), Some(3), "NapperImpl", NAPPER_NAP);
+    let _h = start_runtime(dir.path(), Some(3), "NapperImpl", NAPPER_NAP);
     assert_eq!(probe(dir.path(), 2), -2);
     assert_eq!(probe(dir.path(), 3), 0);
 }
@@ -146,7 +150,7 @@ fn a_count_out_of_range_is_refused_at_load() {
 #[test]
 fn a_different_count_after_the_runtime_started_is_refused_with_a_clear_error() {
     let dir = copy_of(&fixture("test-plugin-soak"));
-    start_runtime(dir.path(), None, "SoakSlowImpl", SOAK_NAP); // runs with 1
+    let _h = start_runtime(dir.path(), None, "SoakSlowImpl", SOAK_NAP); // runs with 1
     match host(dir.path(), Some(4)).load("SoakSlowImpl") {
         Err(e @ LoadError::AsyncWorkersRefused { .. }) => {
             assert!(
