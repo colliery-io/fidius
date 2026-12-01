@@ -1,0 +1,28 @@
+# Standalone — kept out of the parent fidius workspace. WASI 0.3 fixture for
+# FIDIUS-T-0212: a guest with `async fn` methods (component-model async exports,
+# `wasm32-wasip3`) that call back into the host through the `fidius:host-call`
+# import, so the host-function gate is tested on a WASI 0.3 component.
+[workspace]
+
+[package]
+name = "macro-async-hostcall"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+host = []
+
+[dependencies]
+fidius-guest = { path = "../../../crates/fidius-guest", features = ["wasi-p3"] }
+fidius-macro = { path = "../../../crates/fidius-macro", features = ["wasi-p3"] }
+# Async exports need wit-bindgen 0.62 (the version the wasip3 crate uses).
+wit-bindgen = "0.62"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

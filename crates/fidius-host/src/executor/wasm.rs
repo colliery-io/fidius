@@ -32,13 +32,16 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::executor::name_lookup::ip_name_lookup;
+
+#[cfg(feature = "wasi-p3")]
+mod p3;
 use fidius_core::Value;
 use wasmtime::component::{Component, InstancePre, Linker, Val};
 use wasmtime::{Engine, Store};
-use wasmtime_wasi::p2::add_to_linker_sync;
+use wasmtime_wasi::p2::add_to_linker_async;
 use wasmtime_wasi::sockets::SocketAddrUse;
 use wasmtime_wasi::{FsPerms, ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
-use wasmtime_wasi_http::p2::add_only_http_to_linker_sync;
+use wasmtime_wasi_http::p2::add_only_http_to_linker_async;
 use wasmtime_wasi_http::{
     Error as HttpError, RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks,
     WasiHttpView,
@@ -812,7 +815,17 @@ const HOST_WASI_HTTP: (u32, u32, u32) = (0, 2, 12);
 /// cryptic instantiate trap. Pulled out as a free fn so it unit-tests without a
 /// real component.
 fn wasi_http_incompatibility<'a>(import_names: impl Iterator<Item = &'a str>) -> Option<String> {
-    let (hmaj, hmin, hpat) = HOST_WASI_HTTP;
+    // With `wasi-p3`, the host provides a second line, wasi:http 0.3
+    // (FIDIUS-T-0212), under the same rule.
+    #[cfg(not(feature = "wasi-p3"))]
+    let lines = [HOST_WASI_HTTP];
+    #[cfg(feature = "wasi-p3")]
+    let lines = [HOST_WASI_HTTP, p3::HOST_WASI_HTTP_P3];
+    let provides = lines
+        .iter()
+        .map(|(a, b, c)| format!("{a}.{b}.{c}"))
+        .collect::<Vec<_>>()
+        .join(" and ");
     for name in import_names {
         let Some(rest) = name.strip_prefix("wasi:http/") else {
             continue;
@@ -831,12 +844,15 @@ fn wasi_http_incompatibility<'a>(import_names: impl Iterator<Item = &'a str>) ->
         ) else {
             continue;
         };
-        if maj == hmaj && min == hmin && pat <= hpat {
+        if lines
+            .iter()
+            .any(|&(hmaj, hmin, hpat)| maj == hmaj && min == hmin && pat <= hpat)
+        {
             return None; // a compatible wasi:http import — nothing to flag
         }
         return Some(format!(
             "plugin requires wasi:http {maj}.{min}.{pat}, but this host provides \
-             {hmaj}.{hmin}.{hpat} — upgrade the host (newer wasmtime) or rebuild the \
+             {provides} — upgrade the host (newer wasmtime) or rebuild the \
              plugin against an older fidius-guest"
         ));
     }
@@ -852,6 +868,114 @@ impl WasiView for HostState {
             table: &mut self.table,
         }
     }
+}
+
+/// How often the process's one ticker advances the epoch (FIDIUS-T-0210). A
+/// store yields to its async caller once per tick while guest code runs. The
+/// spike FIDIUS-T-0205 used 10 ms.
+const EPOCH_TICK: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// Ticker threads started; a test checks there is one per process.
+#[cfg(test)]
+static EPOCH_TICKERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The one wasmtime `Engine` of the process, with epoch interruption on
+/// (FIDIUS-T-0210, FIDIUS-A-0012 section 4). Every executor, and
+/// [`validate_component`] and [`precompile_component`], use it, so a `.cwasm`
+/// from `fidius pack` matches the engine that loads it. The first call starts
+/// the ticker thread, which advances the epoch every [`EPOCH_TICK`] for the
+/// life of the process.
+fn shared_engine() -> Result<Engine, CallError> {
+    static ENGINE: std::sync::OnceLock<Result<Engine, String>> = std::sync::OnceLock::new();
+    ENGINE
+        .get_or_init(|| {
+            let mut config = wasmtime::Config::new();
+            config.epoch_interruption(true);
+            let engine = Engine::new(&config).map_err(|e| e.to_string())?;
+            let ticker = engine.clone();
+            std::thread::Builder::new()
+                .name("fidius-wasm-epoch".into())
+                .spawn(move || loop {
+                    std::thread::sleep(EPOCH_TICK);
+                    ticker.increment_epoch();
+                })
+                .map_err(|e| format!("cannot start the wasm epoch ticker: {e}"))?;
+            #[cfg(test)]
+            EPOCH_TICKERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(engine)
+        })
+        .clone()
+        .map_err(|message| CallError::Backend {
+            runtime: "wasm".into(),
+            message,
+        })
+}
+
+/// Drive a WASM call future to completion from sync code (FIDIUS-T-0210). A
+/// store that yields at the epoch deadline must be called through wasmtime's
+/// async API, so each sync entry point blocks on the async one here:
+///
+/// - outside a tokio runtime: on wasmtime-wasi's own runtime (`in_tokio`, what
+///   its sync WASI shims used before);
+/// - inside a multi-thread runtime: `block_in_place`, so the worker's other
+///   tasks move to another thread while this one blocks;
+/// - inside a current-thread runtime: on a scoped thread, since that runtime
+///   cannot block in place. The caller's thread waits, as a sync call does.
+fn block_on<F>(fut: F) -> F::Output
+where
+    F: Future + Send,
+    F::Output: Send,
+{
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current() {
+        Err(_) => wasmtime_wasi::runtime::in_tokio(fut),
+        Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(|| handle.block_on(fut))
+        }
+        Ok(_) => std::thread::scope(|s| {
+            s.spawn(|| wasmtime_wasi::runtime::in_tokio(fut))
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        }),
+    }
+}
+
+/// A wasmtime error as a `CallError::Backend`.
+fn wasm_error(e: impl std::fmt::Display) -> CallError {
+    CallError::Backend {
+        runtime: "wasm".into(),
+        message: e.to_string(),
+    }
+}
+
+/// Whether a component uses WASI 0.3 (FIDIUS-T-0212): it imports a
+/// `wasi:*@0.3.*` interface, or a function of its exported `interface` is an
+/// async export (`async func`).
+fn uses_wasi_p3(
+    component: &Component,
+    engine: &Engine,
+    interface: &str,
+    import_names: &[String],
+) -> bool {
+    use wasmtime::component::types::ComponentItem;
+    if import_names
+        .iter()
+        .any(|n| n.starts_with("wasi:") && n.contains("@0.3."))
+    {
+        return true;
+    }
+    component
+        .component_type()
+        .exports(engine)
+        .any(|(name, item)| match item.ty {
+            ComponentItem::ComponentInstance(i) if name == interface => {
+                i.exports(engine).any(|(_, f)| match f.ty {
+                    ComponentItem::ComponentFunc(ty) => ty.async_(),
+                    _ => false,
+                })
+            }
+            _ => false,
+        })
 }
 
 /// A method on the WASM interface, in declaration (vtable) order.
@@ -889,8 +1013,9 @@ pub struct WasmComponentExecutor {
     /// FIDIUS-A-0006 / CI.3: when configured, the instance lives in a *persistent*
     /// store (config bound once via the `fidius-configure` export); method calls
     /// dispatch on it instead of a fresh per-call store. `None` = zero-config
-    /// (per-call instantiation, the isolation default).
-    configured: Option<std::sync::Mutex<ConfiguredStore>>,
+    /// (per-call instantiation, the isolation default). An async mutex: a call
+    /// holds it across the awaits of its guest call (FIDIUS-T-0210).
+    configured: Option<tokio::sync::Mutex<ConfiguredStore>>,
     /// The config bytes (FIDIUS-A-0006 / CI.3), retained so a *streaming* call can
     /// `fidius-configure` the store it owns for the stream's lifetime (a stream
     /// takes its store by value, so it can't share the unary persistent store — it
@@ -904,6 +1029,11 @@ pub struct WasmComponentExecutor {
     /// (FIDIUS-I-0034). Defaults to std `ToSocketAddrs` (upstream parity);
     /// [`Self::set_resolver`] injects one for deterministic tests.
     resolver: Resolver,
+    /// The component uses WASI 0.3: it imports a `wasi:*@0.3` interface or
+    /// its interface has an async export (FIDIUS-T-0212). Read to refuse
+    /// streaming calls on such a component.
+    #[cfg_attr(not(feature = "streaming"), allow(dead_code))]
+    wasi_p3: bool,
 }
 
 /// A configured instance's persistent store + instance (FIDIUS-A-0006 / CI.3).
@@ -937,7 +1067,7 @@ impl WasmComponentExecutor {
         info: PluginInfo,
     ) -> Result<Self, CallError> {
         validate_capabilities(&capabilities)?;
-        let engine = Engine::default();
+        let engine = shared_engine()?;
         let component = Component::new(&engine, bytes).map_err(|e| CallError::Backend {
             runtime: "wasm".into(),
             message: e.to_string(),
@@ -984,7 +1114,7 @@ impl WasmComponentExecutor {
         info: PluginInfo,
     ) -> Result<Self, CallError> {
         validate_capabilities(&capabilities)?;
-        let engine = Engine::default();
+        let engine = shared_engine()?;
         let component = Component::deserialize(&engine, cwasm).map_err(|e| CallError::Backend {
             runtime: "wasm".into(),
             message: e.to_string(),
@@ -1011,13 +1141,25 @@ impl WasmComponentExecutor {
         egress: Option<Arc<dyn EgressPolicy>>,
         info: PluginInfo,
     ) -> Result<Self, CallError> {
-        // Fail loud on a wasi:http version the host can't satisfy (FIDIUS-A-0005),
-        // ahead of the cryptic wasmtime instantiate error.
         let import_names: Vec<String> = component
             .component_type()
             .imports(&engine)
             .map(|(name, _)| name.to_string())
             .collect();
+        // A WASI 0.3 component (FIDIUS-T-0212) needs the `wasi-p3` feature.
+        // Without it, say so instead of a missing-import error.
+        let wasi_p3 = uses_wasi_p3(component, &engine, &interface, &import_names);
+        #[cfg(not(feature = "wasi-p3"))]
+        if wasi_p3 {
+            return Err(CallError::Backend {
+                runtime: "wasm".into(),
+                message: "the component uses WASI 0.3 (component-model async); this \
+                          fidius-host is built without its `wasi-p3` feature"
+                    .into(),
+            });
+        }
+        // Fail loud on a wasi:http version the host can't satisfy (FIDIUS-A-0005),
+        // ahead of the cryptic wasmtime instantiate error.
         if let Some(message) = wasi_http_incompatibility(import_names.iter().map(String::as_str)) {
             return Err(CallError::Backend {
                 runtime: "wasm".into(),
@@ -1027,8 +1169,11 @@ impl WasmComponentExecutor {
 
         let mut linker: Linker<HostState> = Linker::new(&engine);
         // WASI present, zero grants (the deny-all/allow-list `WasiCtx` is built
-        // fresh per call in `instantiate`).
-        add_to_linker_sync(&mut linker).map_err(|e| CallError::Backend {
+        // fresh per call in `instantiate`). The async flavour: a store that
+        // yields at the epoch deadline is driven through the `*_async` APIs,
+        // and wasmtime-wasi's sync shims would block inside that call
+        // (FIDIUS-T-0210). Same interfaces, same `WasiCtx`.
+        add_to_linker_async(&mut linker).map_err(|e| CallError::Backend {
             runtime: "wasm".into(),
             message: e.to_string(),
         })?;
@@ -1038,7 +1183,7 @@ impl WasmComponentExecutor {
         // that imports `wasi:http/outgoing-handler` fails closed at instantiate.
         let http_enabled = capabilities.iter().any(|c| c == "http") && egress.is_some();
         if http_enabled {
-            add_only_http_to_linker_sync(&mut linker).map_err(|e| CallError::Backend {
+            add_only_http_to_linker_async(&mut linker).map_err(|e| CallError::Backend {
                 runtime: "wasm".into(),
                 message: e.to_string(),
             })?;
@@ -1051,6 +1196,10 @@ impl WasmComponentExecutor {
         // and its default-off lookup flag keeps resolution dead, so
         // non-granted guests are byte-identical to pre-0034 behavior.
         let sockets_enabled = capabilities.iter().any(|c| c == "tcp" || c == "udp");
+        // WASI 0.3 beside 0.2 (FIDIUS-T-0212, FIDIUS-A-0012 section 5), under
+        // the `wasi-p3` feature; wasi:http 0.3 under the same two-key gate.
+        #[cfg(feature = "wasi-p3")]
+        p3::add_to_linker(&mut linker, http_enabled)?;
         if sockets_enabled && egress.is_some() {
             linker.allow_shadowing(true);
             ip_name_lookup::add_to_linker::<HostState, FidiusNameLookup>(
@@ -1173,6 +1322,7 @@ impl WasmComponentExecutor {
             config_bytes: None,
             host_tables,
             resolver: default_resolver(),
+            wasi_p3,
         })
     }
 
@@ -1237,23 +1387,34 @@ impl WasmComponentExecutor {
     /// so subsequent method calls dispatch on the configured instance. `cfg` is
     /// the bincode of the plugin's config type (empty = the zero-config no-op).
     pub fn configure(&mut self, cfg: &[u8]) -> Result<(), CallError> {
-        let (mut store, instance) = self.instantiate()?;
-        let func = self.func(&mut store, &instance, "fidius-configure")?;
+        let (store, instance) = block_on(async {
+            let (mut store, instance) = self.instantiate().await?;
+            self.call_configure(&mut store, &instance, cfg).await?;
+            Ok::<_, CallError>((store, instance))
+        })?;
+        self.configured = Some(tokio::sync::Mutex::new(ConfiguredStore { store, instance }));
+        self.config_bytes = Some(cfg.to_vec());
+        Ok(())
+    }
+
+    /// Call the guest's `fidius-configure` export with `cfg` on `store`.
+    async fn call_configure(
+        &self,
+        store: &mut Store<HostState>,
+        instance: &wasmtime::component::Instance,
+        cfg: &[u8],
+    ) -> Result<(), CallError> {
+        let func = self.func(store, instance, "fidius-configure")?;
         let typed = func
-            .typed::<(Vec<u8>,), ()>(&store)
+            .typed::<(Vec<u8>,), ()>(&*store)
             .map_err(|e| CallError::Backend {
                 runtime: "wasm".into(),
                 message: format!("fidius-configure signature: {e}"),
             })?;
         typed
-            .call(&mut store, (cfg.to_vec(),))
-            .map_err(|e| CallError::Backend {
-                runtime: "wasm".into(),
-                message: e.to_string(),
-            })?;
-        self.configured = Some(std::sync::Mutex::new(ConfiguredStore { store, instance }));
-        self.config_bytes = Some(cfg.to_vec());
-        Ok(())
+            .call_async(&mut *store, (cfg.to_vec(),))
+            .await
+            .map_err(wasm_error)
     }
 
     /// Client-streaming (FIDIUS-I-0030 CS2.3): call a method whose `Stream<T>`
@@ -1268,46 +1429,29 @@ impl WasmComponentExecutor {
         args: Value,
     ) -> Result<Value, CallError> {
         let m = self.method(method, false)?.clone();
-        self.with_store(|store, instance| {
+        self.refuse_streaming_on_wasi_p3(&m)?;
+        block_on(async {
+            let mut configured;
+            let mut fresh;
+            let (store, instance) = match &self.configured {
+                Some(cfg) => {
+                    configured = cfg.lock().await;
+                    let ConfiguredStore { store, instance } = &mut *configured;
+                    (store, *instance)
+                }
+                None => {
+                    fresh = self.instantiate().await?;
+                    (&mut fresh.0, fresh.1)
+                }
+            };
             // Lazy: `producer` encodes each item only when the guest's import pulls it
             // (FIDIUS-T-0172), so an unbounded input stays bounded in host memory.
             store.data_mut().client_stream = Some(producer);
-            let func = self.func(store, instance, &m.name)?;
-            let func_ty = func.ty(&*store);
-            let param_types: Vec<wasmtime::component::Type> =
-                func_ty.params().map(|(_name, t)| t).collect();
-            let params: Vec<Val> = match &args {
-                Value::List(items) => items
-                    .iter()
-                    .zip(param_types.iter())
-                    .map(|(v, t)| value_to_val_typed(v, t))
-                    .collect::<Result<_, _>>()?,
-                Value::Unit => Vec::new(),
-                single => {
-                    let t = param_types.first().ok_or_else(|| {
-                        CallError::Serialization(
-                            "client-streaming method takes no non-stream params but an \
-                             argument was supplied"
-                                .into(),
-                        )
-                    })?;
-                    vec![value_to_val_typed(single, t)?]
-                }
-            };
-            let mut out = [Val::Bool(false)];
-            func.call(&mut *store, &params, &mut out)
-                .map_err(|e| CallError::Backend {
-                    runtime: "wasm".into(),
-                    message: e.to_string(),
-                })?;
+            let result = self
+                .call_value_on(store, &instance, &m, &args, "client-streaming method takes no non-stream params but an argument was supplied")
+                .await;
             store.data_mut().client_stream = None;
-            if let Val::Result(Err(payload)) = &out[0] {
-                return Err(plugin_error_from_val(payload.as_deref()));
-            }
-            Ok(match &out[0] {
-                Val::Result(Ok(inner)) => inner.as_deref().map(val_to_value).unwrap_or(Value::Unit),
-                other => val_to_value(other),
-            })
+            result
         })
     }
 
@@ -1327,29 +1471,162 @@ impl WasmComponentExecutor {
             .await
     }
 
-    /// Run `f` with a `(store, instance)`: the persistent configured store if
-    /// configured (FIDIUS-A-0006 / CI.3), else a fresh per-call one (isolation).
-    fn with_store<R>(
-        &self,
-        f: impl FnOnce(&mut Store<HostState>, &wasmtime::component::Instance) -> Result<R, CallError>,
-    ) -> Result<R, CallError> {
-        if let Some(cfg) = &self.configured {
-            let mut guard = cfg.lock().map_err(|_| CallError::Backend {
-                runtime: "wasm".into(),
-                message: "configured store mutex poisoned".into(),
-            })?;
-            let ConfiguredStore { store, instance } = &mut *guard;
-            f(store, instance)
-        } else {
-            let (mut store, instance) = self.instantiate()?;
-            f(&mut store, &instance)
+    /// Async call of a value method (FIDIUS-T-0210): the future the sync
+    /// [`ValueExecutor::call`] blocks on. On the persistent configured store if
+    /// configured (FIDIUS-A-0006 / CI.3), else on a fresh per-call store
+    /// (isolation) that the future owns.
+    ///
+    /// Guest code yields to the caller's runtime at each epoch tick, so a guest
+    /// that loops does not hold the polling thread, and a host timeout around
+    /// this future fires. Dropping the future drops a per-call store with it.
+    /// On a configured instance, dropping the future mid-call leaves the
+    /// persistent store as the interrupted call left it (FIDIUS-T-0214 decides
+    /// what happens next). Fidius adds no timeout: the host wraps the call.
+    ///
+    /// With the `wasi-p3` feature, an `async func` export (WASI 0.3) is called
+    /// through wasmtime's concurrent call API (FIDIUS-T-0212): no thread is
+    /// held while the guest awaits I/O.
+    pub async fn call_async(&self, method: usize, args: Value) -> Result<Value, CallError> {
+        let m = self.method(method, false)?.clone();
+        const NO_PARAMS: &str = "plugin method takes no parameters but an argument was supplied";
+        match &self.configured {
+            Some(cfg) => {
+                let mut guard = cfg.lock().await;
+                let ConfiguredStore { store, instance } = &mut *guard;
+                let instance = *instance;
+                self.call_value_on(store, &instance, &m, &args, NO_PARAMS)
+                    .await
+            }
+            None => {
+                let (mut store, instance) = self.instantiate().await?;
+                self.call_value_on(&mut store, &instance, &m, &args, NO_PARAMS)
+                    .await
+            }
         }
+    }
+
+    /// Async raw-bytes call (`#[wire(raw)]`): the future the sync
+    /// [`PluginExecutor::call_raw`] blocks on. Store use as in
+    /// [`Self::call_async`].
+    async fn call_raw_async(&self, method: usize, input: &[u8]) -> Result<Vec<u8>, CallError> {
+        let m = self.method(method, true)?.clone();
+        match &self.configured {
+            Some(cfg) => {
+                let mut guard = cfg.lock().await;
+                let ConfiguredStore { store, instance } = &mut *guard;
+                let instance = *instance;
+                self.call_raw_on(store, &instance, &m, input).await
+            }
+            None => {
+                let (mut store, instance) = self.instantiate().await?;
+                self.call_raw_on(&mut store, &instance, &m, input).await
+            }
+        }
+    }
+
+    /// Streaming methods on a WASI 0.3 component are not supported yet
+    /// (FIDIUS-T-0212 leaves them out): refuse them with a clear error.
+    #[cfg(feature = "streaming")]
+    fn refuse_streaming_on_wasi_p3(&self, m: &WasmMethod) -> Result<(), CallError> {
+        if self.wasi_p3 {
+            return Err(CallError::Backend {
+                runtime: "wasm".into(),
+                message: format!(
+                    "method '{}': streaming calls are not supported on a WASI 0.3 component",
+                    m.name
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// Call value method `m` with `args` on `store`: type-directed lowering,
+    /// the call, and the `result<_, plugin-error>` mapping.
+    async fn call_value_on(
+        &self,
+        store: &mut Store<HostState>,
+        instance: &wasmtime::component::Instance,
+        m: &WasmMethod,
+        args: &Value,
+        no_params: &str,
+    ) -> Result<Value, CallError> {
+        let func = self.func(store, instance, &m.name)?;
+        // Type-directed lowering: the WIT param types disambiguate a tuple from a
+        // list (PC.1). The host tuple-packs args into a `Value::List` of positionals.
+        let func_ty = func.ty(&*store);
+        let param_types: Vec<wasmtime::component::Type> =
+            func_ty.params().map(|(_name, t)| t).collect();
+        let params: Vec<Val> = match args {
+            Value::List(items) => items
+                .iter()
+                .zip(param_types.iter())
+                .map(|(v, t)| value_to_val_typed(v, t))
+                .collect::<Result<_, _>>()?,
+            Value::Unit => Vec::new(),
+            single => {
+                let t = param_types
+                    .first()
+                    .ok_or_else(|| CallError::Serialization(no_params.into()))?;
+                vec![value_to_val_typed(single, t)?]
+            }
+        };
+        let mut out = [Val::Bool(false)];
+        // An async export (WASI 0.3) goes through the concurrent call API
+        // (FIDIUS-T-0212); a sync one through `call_async`.
+        #[cfg(feature = "wasi-p3")]
+        if func_ty.async_() {
+            p3::call_concurrent(store, func, &params, &mut out).await?;
+        } else {
+            func.call_async(&mut *store, &params, &mut out)
+                .await
+                .map_err(wasm_error)?;
+        }
+        #[cfg(not(feature = "wasi-p3"))]
+        func.call_async(&mut *store, &params, &mut out)
+            .await
+            .map_err(wasm_error)?;
+
+        // A `result<_, plugin-error>` err arm becomes CallError::Plugin.
+        if let Val::Result(Err(payload)) = &out[0] {
+            return Err(plugin_error_from_val(payload.as_deref()));
+        }
+        Ok(match &out[0] {
+            Val::Result(Ok(inner)) => inner.as_deref().map(val_to_value).unwrap_or(Value::Unit),
+            other => val_to_value(other),
+        })
+    }
+
+    /// Call raw method `m` (`list<u8> -> list<u8>`) on `store`.
+    async fn call_raw_on(
+        &self,
+        store: &mut Store<HostState>,
+        instance: &wasmtime::component::Instance,
+        m: &WasmMethod,
+        input: &[u8],
+    ) -> Result<Vec<u8>, CallError> {
+        let func = self.func(store, instance, &m.name)?;
+        // `#[wire(raw)]` is always `list<u8> -> list<u8>`. Use the *typed* call
+        // so wasmtime lowers/lifts the bytes as a bulk memcpy instead of a
+        // `Val::List` of one `Val::U8` per byte (FIDIUS-I-0024).
+        let typed =
+            func.typed::<(Vec<u8>,), (Vec<u8>,)>(&*store)
+                .map_err(|e| CallError::Backend {
+                    runtime: "wasm".into(),
+                    message: format!("raw method '{}' is not list<u8> -> list<u8>: {e}", m.name),
+                })?;
+        let (out,) = typed
+            .call_async(&mut *store, (input.to_vec(),))
+            .await
+            .map_err(wasm_error)?;
+        Ok(out)
     }
 
     /// Instantiate a fresh sandboxed `Store` + component instance from the cached
     /// `InstancePre`. Per-call instantiation gives isolation; the linking cost is
     /// already paid in `build` (FIDIUS-I-0024).
-    fn instantiate(&self) -> Result<(Store<HostState>, wasmtime::component::Instance), CallError> {
+    async fn instantiate(
+        &self,
+    ) -> Result<(Store<HostState>, wasmtime::component::Instance), CallError> {
         // One pin table per store (FIDIUS-I-0034): the shadowed lookup writes
         // through `HostState.pins`, the `socket_addr_check` closure inside the
         // `WasiCtx` reads through its own clone. Lifetime = this store —
@@ -1369,13 +1646,17 @@ impl WasmComponentExecutor {
             resolver: self.resolver.clone(),
         };
         let mut store = Store::new(&self.engine, host);
-        let instance =
-            self.instance_pre
-                .instantiate(&mut store)
-                .map_err(|e| CallError::Backend {
-                    runtime: "wasm".into(),
-                    message: e.to_string(),
-                })?;
+        // Epoch interruption (FIDIUS-T-0210, FIDIUS-A-0012 section 4): guest
+        // code yields to the async caller at each tick of the process ticker,
+        // and runs on with a new deadline one tick ahead when polled again.
+        // No deadline traps: fidius has no timeout of its own.
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_async_yield_and_update(1);
+        let instance = self
+            .instance_pre
+            .instantiate_async(&mut store)
+            .await
+            .map_err(wasm_error)?;
         Ok((store, instance))
     }
 
@@ -1430,14 +1711,15 @@ impl WasmComponentExecutor {
     /// Call the `fidius-interface-hash` export — the integrity check the loader
     /// (T-0103) runs against the expected interface hash.
     pub fn interface_hash(&self) -> Result<u64, CallError> {
-        let (mut store, instance) = self.instantiate()?;
-        let func = self.func(&mut store, &instance, "fidius-interface-hash")?;
-        let mut out = [Val::U64(0)];
-        func.call(&mut store, &[], &mut out)
-            .map_err(|e| CallError::Backend {
-                runtime: "wasm".into(),
-                message: e.to_string(),
-            })?;
+        let out = block_on(async {
+            let (mut store, instance) = self.instantiate().await?;
+            let func = self.func(&mut store, &instance, "fidius-interface-hash")?;
+            let mut out = [Val::U64(0)];
+            func.call_async(&mut store, &[], &mut out)
+                .await
+                .map_err(wasm_error)?;
+            Ok::<_, CallError>(out)
+        })?;
         match &out[0] {
             Val::U64(h) => Ok(*h),
             other => Err(CallError::Backend {
@@ -1458,77 +1740,14 @@ impl PluginExecutor for WasmComponentExecutor {
     }
 
     fn call_raw(&self, method: usize, input: &[u8]) -> Result<Vec<u8>, CallError> {
-        let m = self.method(method, true)?.clone();
-        self.with_store(|store, instance| {
-            let func = self.func(store, instance, &m.name)?;
-            // `#[wire(raw)]` is always `list<u8> -> list<u8>`. Use the *typed* call
-            // so wasmtime lowers/lifts the bytes as a bulk memcpy instead of a
-            // `Val::List` of one `Val::U8` per byte (FIDIUS-I-0024).
-            let typed =
-                func.typed::<(Vec<u8>,), (Vec<u8>,)>(&*store)
-                    .map_err(|e| CallError::Backend {
-                        runtime: "wasm".into(),
-                        message: format!(
-                            "raw method '{}' is not list<u8> -> list<u8>: {e}",
-                            m.name
-                        ),
-                    })?;
-            let (out,) =
-                typed
-                    .call(&mut *store, (input.to_vec(),))
-                    .map_err(|e| CallError::Backend {
-                        runtime: "wasm".into(),
-                        message: e.to_string(),
-                    })?;
-            Ok(out)
-        })
+        block_on(self.call_raw_async(method, input))
     }
 }
 
 impl ValueExecutor for WasmComponentExecutor {
+    /// Blocks on [`WasmComponentExecutor::call_async`] (FIDIUS-T-0210).
     fn call(&self, method: usize, args: Value) -> Result<Value, CallError> {
-        let m = self.method(method, false)?.clone();
-
-        self.with_store(|store, instance| {
-            let func = self.func(store, instance, &m.name)?;
-            // Type-directed lowering: the WIT param types disambiguate a tuple from a
-            // list (PC.1). The host tuple-packs args into a `Value::List` of positionals.
-            let func_ty = func.ty(&*store);
-            let param_types: Vec<wasmtime::component::Type> =
-                func_ty.params().map(|(_name, t)| t).collect();
-            let params: Vec<Val> = match &args {
-                Value::List(items) => items
-                    .iter()
-                    .zip(param_types.iter())
-                    .map(|(v, t)| value_to_val_typed(v, t))
-                    .collect::<Result<_, _>>()?,
-                Value::Unit => Vec::new(),
-                single => {
-                    let t = param_types.first().ok_or_else(|| {
-                        CallError::Serialization(
-                            "plugin method takes no parameters but an argument was supplied".into(),
-                        )
-                    })?;
-                    vec![value_to_val_typed(single, t)?]
-                }
-            };
-            let mut out = [Val::Bool(false)];
-            func.call(&mut *store, &params, &mut out)
-                .map_err(|e| CallError::Backend {
-                    runtime: "wasm".into(),
-                    message: e.to_string(),
-                })?;
-
-            // A `result<_, plugin-error>` err arm becomes CallError::Plugin.
-            if let Val::Result(Err(payload)) = &out[0] {
-                return Err(plugin_error_from_val(payload.as_deref()));
-            }
-            let ret = match &out[0] {
-                Val::Result(Ok(inner)) => inner.as_deref().map(val_to_value).unwrap_or(Value::Unit),
-                other => val_to_value(other),
-            };
-            Ok(ret)
-        })
+        block_on(self.call_async(method, args))
     }
 }
 
@@ -1570,7 +1789,8 @@ impl WasmComponentExecutor {
                 message: format!("method '{}' is not a server-streaming method", m.name),
             });
         }
-        let (mut store, instance) = self.instantiate()?;
+        self.refuse_streaming_on_wasi_p3(&m)?;
+        let (mut store, instance) = self.instantiate().await?;
         // Bidirectional: seed the input producer the output resource pulls through (lazy,
         // FIDIUS-T-0172). The store moves to the pump thread, so it lives for the stream.
         if let Some(producer) = producer {
@@ -1581,19 +1801,7 @@ impl WasmComponentExecutor {
         // it just needs the same config set in its own memory first. Bind config
         // into this store (once, at stream start) before the streaming export reads it.
         if let Some(cfg) = &self.config_bytes {
-            let cfunc = self.func(&mut store, &instance, "fidius-configure")?;
-            let typed = cfunc
-                .typed::<(Vec<u8>,), ()>(&store)
-                .map_err(|e| CallError::Backend {
-                    runtime: "wasm".into(),
-                    message: format!("fidius-configure signature: {e}"),
-                })?;
-            typed
-                .call(&mut store, (cfg.clone(),))
-                .map_err(|e| CallError::Backend {
-                    runtime: "wasm".into(),
-                    message: e.to_string(),
-                })?;
+            self.call_configure(&mut store, &instance, cfg).await?;
         }
         let params: Vec<Val> = match args {
             Value::List(items) => items.iter().map(value_to_val).collect::<Result<_, _>>()?,
@@ -1605,11 +1813,9 @@ impl WasmComponentExecutor {
         let start = self.func(&mut store, &instance, &m.name)?;
         let mut out = [Val::Bool(false)];
         start
-            .call(&mut store, &params, &mut out)
-            .map_err(|e| CallError::Backend {
-                runtime: "wasm".into(),
-                message: e.to_string(),
-            })?;
+            .call_async(&mut store, &params, &mut out)
+            .await
+            .map_err(wasm_error)?;
         // (wasmtime 45: `post_return` is a no-op and deprecated — not called.)
         let resource = match out.into_iter().next() {
             Some(Val::Resource(r)) => r,
@@ -1632,50 +1838,54 @@ impl WasmComponentExecutor {
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<Value, CallError>>(STREAM_CHANNEL_CAP);
 
         // Dedicated pump thread owns the Store + resource (mirrors the Python GIL
-        // thread). Sync wasmtime `next()` calls, bounded channel = backpressure.
+        // thread). The bounded channel = backpressure. The store yields at the
+        // epoch deadline, so the pump drives the async call API (FIDIUS-T-0210)
+        // on the thread, blocking on it as the sync calls do.
         std::thread::spawn(move || {
-            loop {
-                let mut nout = [Val::Bool(false)];
-                if let Err(e) = next_func.call(&mut store, &[Val::Resource(resource)], &mut nout) {
-                    let _ = tx.blocking_send(Err(CallError::Backend {
-                        runtime: "wasm".into(),
-                        message: e.to_string(),
-                    }));
-                    break;
-                }
-                // (wasmtime 45: `post_return` is a deprecated no-op — not called.)
-
-                // nout[0] = result<option<u64>, plugin-error>
-                let step: Option<Result<Value, CallError>> = match &nout[0] {
-                    Val::Result(Ok(inner)) => match inner.as_deref() {
-                        Some(Val::Option(Some(v))) => Some(Ok(val_to_value(v))),
-                        // none → clean end of stream
-                        Some(Val::Option(None)) | None => None,
-                        Some(other) => Some(Ok(val_to_value(other))),
-                    },
-                    Val::Result(Err(payload)) => {
-                        Some(Err(plugin_error_from_val(payload.as_deref())))
+            block_on(async move {
+                loop {
+                    let mut nout = [Val::Bool(false)];
+                    if let Err(e) = next_func
+                        .call_async(&mut store, &[Val::Resource(resource)], &mut nout)
+                        .await
+                    {
+                        let _ = tx.send(Err(wasm_error(e))).await;
+                        break;
                     }
-                    other => Some(Ok(val_to_value(other))),
-                };
+                    // (wasmtime 45: `post_return` is a deprecated no-op — not called.)
 
-                match step {
-                    None => break,
-                    Some(item) => {
-                        let is_err = item.is_err();
-                        if tx.blocking_send(item).is_err() {
-                            // Consumer dropped the stream → cancel.
-                            break;
+                    // nout[0] = result<option<u64>, plugin-error>
+                    let step: Option<Result<Value, CallError>> = match &nout[0] {
+                        Val::Result(Ok(inner)) => match inner.as_deref() {
+                            Some(Val::Option(Some(v))) => Some(Ok(val_to_value(v))),
+                            // none → clean end of stream
+                            Some(Val::Option(None)) | None => None,
+                            Some(other) => Some(Ok(val_to_value(other))),
+                        },
+                        Val::Result(Err(payload)) => {
+                            Some(Err(plugin_error_from_val(payload.as_deref())))
                         }
-                        if is_err {
-                            break;
+                        other => Some(Ok(val_to_value(other))),
+                    };
+
+                    match step {
+                        None => break,
+                        Some(item) => {
+                            let is_err = item.is_err();
+                            if tx.send(item).await.is_err() {
+                                // Consumer dropped the stream → cancel.
+                                break;
+                            }
+                            if is_err {
+                                break;
+                            }
                         }
                     }
                 }
-            }
-            // Drop the resource (runs the guest destructor = D3 cancel), then the Store.
-            let _ = resource.resource_drop(&mut store);
-            drop(store);
+                // Drop the resource (runs the guest destructor = D3 cancel), then the Store.
+                let _ = resource.resource_drop_async(&mut store).await;
+                drop(store);
+            })
         });
 
         let body = futures::stream::unfold(rx, |mut rx| async move {
@@ -1964,7 +2174,7 @@ fn val_to_value(v: &Val) -> Value {
 /// interface-name + `fidius-interface-hash` conformance is enforced at load
 /// (`PluginHost::load_wasm`).
 pub fn validate_component(bytes: &[u8]) -> Result<(), CallError> {
-    let engine = Engine::default();
+    let engine = shared_engine()?;
     Component::new(&engine, bytes)
         .map(|_| ())
         .map_err(|e| CallError::Backend {
@@ -1978,13 +2188,30 @@ pub fn validate_component(bytes: &[u8]) -> Result<(), CallError> {
 /// and consumed by the AOT load path; a stale `.cwasm` is ignored at load (JIT
 /// fallback), so this is purely a load-latency optimization.
 pub fn precompile_component(bytes: &[u8]) -> Result<Vec<u8>, CallError> {
-    let engine = Engine::default();
+    let engine = shared_engine()?;
     engine
         .precompile_component(bytes)
         .map_err(|e| CallError::Backend {
             runtime: "wasm".into(),
             message: format!("failed to precompile component: {e}"),
         })
+}
+
+#[cfg(test)]
+mod epoch_tests {
+    use super::{shared_engine, EPOCH_TICKERS};
+    use std::sync::atomic::Ordering;
+
+    /// FIDIUS-T-0210: one engine for the process, with epoch interruption on,
+    /// and one ticker that advances its epoch.
+    #[test]
+    fn one_engine_and_one_ticker_per_process() {
+        let a = shared_engine().unwrap();
+        let b = shared_engine().unwrap();
+        assert!(wasmtime::Engine::same(&a, &b));
+        assert!(a.get_epoch_interruption());
+        assert_eq!(EPOCH_TICKERS.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[cfg(test)]
@@ -2207,7 +2434,11 @@ mod wasi_http_version_tests {
     fn newer_minor_or_patch_is_rejected_with_a_clear_message() {
         // A patch ahead of the host ceiling — and a different line — must fail
         // loud, naming versions.
-        for bad in ["wasi:http/types@0.2.13", "wasi:http/types@0.3.0"] {
+        #[cfg(not(feature = "wasi-p3"))]
+        let bads = ["wasi:http/types@0.2.13", "wasi:http/types@0.3.0"];
+        #[cfg(feature = "wasi-p3")]
+        let bads = ["wasi:http/types@0.2.13", "wasi:http/client@0.3.1"];
+        for bad in bads {
             let msg = wasi_http_incompatibility([bad].into_iter())
                 .unwrap_or_else(|| panic!("{bad} should be rejected"));
             assert!(msg.contains("plugin requires wasi:http"), "{msg}");
@@ -2216,6 +2447,13 @@ mod wasi_http_version_tests {
                 "message names the host version: {msg}"
             );
         }
+    }
+
+    /// With `wasi-p3`, the host also provides wasi:http 0.3.0 (FIDIUS-T-0212).
+    #[cfg(feature = "wasi-p3")]
+    #[test]
+    fn wasi_http_0_3_0_is_compatible_with_wasi_p3() {
+        assert!(wasi_http_incompatibility(["wasi:http/client@0.3.0"].into_iter()).is_none());
     }
 
     #[test]

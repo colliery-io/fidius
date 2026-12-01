@@ -25,6 +25,23 @@
     `call_method_async` until FIDIUS-T-0215.
   - The soak harness has cases for an async call, a cancelled call and the
     fallback.
+- **fidius-host loads WASI 0.3 components and calls their async exports
+  (FIDIUS-T-0212, FIDIUS-A-0012).** Behind the new `wasi-p3` feature of
+  `fidius-host`, off by default. **Not for use yet:** the capability grants
+  do not cover the WASI 0.3 interfaces until FIDIUS-T-0213.
+  - One engine and one linker serve both: WASI 0.3 is linked beside 0.2, so
+    every WASI 0.2 component loads and runs as before. wasi:http 0.3 is
+    linked only under the same two keys as 0.2 (the `http` capability and an
+    `EgressPolicy`), and its requests go through the same egress hook.
+  - `WasmComponentExecutor::call_async` calls an `async func` export through
+    wasmtime's concurrent call API: no host thread is held while the guest
+    awaits. The sync `call` blocks on it. The interface hash check and the
+    host-function gate work as for 0.2.
+  - Streaming methods on a WASI 0.3 component are refused with an error.
+  - Without the feature, a WASI 0.3 component is refused at load with an
+    error that names the feature.
+  - Wasmtime 51 marks its `p3` modules experimental; fidius uses them in one
+    module, `executor/wasm/p3.rs`.
 
 - **A WASM guest can depend on the `fidius` facade (FIDIUS-T-0219).** The
   host-only `package` module of `fidius-core`, and its dependencies (`toml`,
@@ -90,6 +107,27 @@
 
 ### Changed
 
+- **Epoch interruption on every WASM guest call (FIDIUS-T-0210,
+  FIDIUS-A-0012 section 4).** A guest that loops without awaiting now
+  yields to the host's runtime every 10 ms, so a host timeout around an
+  async call fires, and dropping the call frees the thread.
+  - One wasmtime `Engine` for the process (was one per executor), with
+    epoch interruption on, and one ticker thread that advances its epoch
+    every 10 ms. `validate_component` and `precompile_component` use the
+    same engine.
+  - WASI 0.2 and wasi:http 0.2 are linked with wasmtime's async linkers;
+    every guest call goes through wasmtime's async call API.
+  - New `WasmComponentExecutor::call_async`: the future of a value call. The
+    sync calls (`call`, `call_raw`, `configure`, `interface_hash`,
+    client-streaming) block on it. Inside a multi-thread tokio runtime they
+    use `block_in_place`; inside a current-thread runtime they run on a
+    scoped thread.
+  - Fidius adds no timeout. A sync call to a guest that loops for ever does
+    not return, as before.
+  - A `.cwasm` packed by an older fidius was compiled without epoch checks,
+    so wasmtime refuses it and the loader JIT-compiles the component (the
+    existing fallback). Pack again with `--precompile` to get the AOT load
+    back.
 - **A plugin's async runtime now has 1 worker by default (was one per
   core)** (FIDIUS-T-0209). Async work is mostly I/O-bound, and each native
   plugin has its own runtime: ten plugins on 16 cores had 160 worker threads.

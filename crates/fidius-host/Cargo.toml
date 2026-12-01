@@ -25,7 +25,18 @@ wasm = [
     "dep:bytes",
     "dep:http-body",
     "dep:http-body-util",
+    # The sync calls block on the async guest call (FIDIUS-T-0210):
+    # `block_in_place` inside a multi-thread runtime. wasmtime-wasi already
+    # depends on tokio with these features, so this adds no new tree.
+    "dep:tokio",
+    "tokio/rt-multi-thread",
 ]
+# WASI 0.3 for WASM components (FIDIUS-T-0212, FIDIUS-A-0012): load a WASI 0.3
+# component and call its async exports with wasmtime's concurrent call API,
+# beside WASI 0.2. Off by default: the capability grants do not cover the WASI
+# 0.3 interfaces yet (FIDIUS-T-0213). Do not document or release it before
+# that. Uses wasmtime's `p3` modules, which wasmtime 51 marks experimental.
+wasi-p3 = ["wasm", "wasmtime-wasi/p3", "wasmtime-wasi-http/p3"]
 # Server-streaming plugin calls (FIDIUS-I-0026): the async `StreamExecutor`
 # seam + `ChunkStream` pull handle. Default-off and purely additive — unary
 # cdylib/Python/WASM dispatch is unchanged whether or not this is enabled, so
