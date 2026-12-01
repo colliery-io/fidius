@@ -36,9 +36,9 @@ use serde_json::json;
 /// and a formatted traceback in `details`.
 ///
 /// Acquires the GIL internally, so callers can pass a `PyErr` they captured
-/// outside `Python::with_gil` (the typical case for `?` propagation).
+/// outside `Python::attach` (the typical case for `?` propagation).
 pub fn pyerr_to_plugin_error(err: PyErr) -> PluginError {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let value = err.value(py);
 
         // fidius.PluginError-aware (FIDIUS-T-0155): a typed error raised by plugin
@@ -129,7 +129,7 @@ mod tests {
     #[test]
     fn maps_value_error_to_plugin_error() {
         crate::ensure_initialized();
-        let err = Python::with_gil(|py| -> PyErr {
+        let err = Python::attach(|py| -> PyErr {
             py.eval(
                 std::ffi::CString::new("(_ for _ in ()).throw(ValueError('boom'))")
                     .unwrap()

@@ -19,7 +19,7 @@
 //! remainder of the host process — fidius does not currently support
 //! tearing it down or reinitialising it. This matches cloacina's pattern.
 //!
-//! All Python work is gated by PyO3's `Python::with_gil`, which is the
+//! All Python work is gated by PyO3's `Python::attach`, which is the
 //! correct concurrency primitive for embedded interpreters: there is no
 //! separate `Mutex<PyInterpreter>` to manage.
 
@@ -31,15 +31,15 @@ static INIT: Once = Once::new();
 
 /// Idempotent: ensure the embedded Python interpreter is initialised.
 ///
-/// `auto-initialize` already brings it up on the first `Python::with_gil`
+/// `auto-initialize` already brings it up on the first `Python::attach`
 /// call, so this function is mostly a documented entry point and a tracing
 /// hook for diagnosing "did Python actually start up" issues. Calling it
 /// repeatedly is cheap.
 pub fn ensure_initialized() {
     INIT.call_once(|| {
         trace!("initialising embedded Python interpreter");
-        // Touching `Python::with_gil` triggers PyO3's auto-initialize.
-        pyo3::Python::with_gil(|_py| {
+        // Touching `Python::attach` triggers PyO3's auto-initialize.
+        pyo3::Python::attach(|_py| {
             trace!("embedded Python interpreter is ready");
         });
     });

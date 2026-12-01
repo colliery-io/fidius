@@ -24,7 +24,7 @@ use pyo3::prelude::*;
 #[test]
 fn interpreter_evaluates_simple_expression() {
     ensure_initialized();
-    let result = Python::with_gil(|py| -> i64 {
+    let result = Python::attach(|py| -> i64 {
         let code = CString::new("1 + 1").unwrap();
         py.eval(code.as_c_str(), None, None)
             .unwrap()
@@ -37,7 +37,7 @@ fn interpreter_evaluates_simple_expression() {
 #[test]
 fn pyerr_to_plugin_error_preserves_class_message_and_traceback() {
     ensure_initialized();
-    let err = Python::with_gil(|py| -> PyErr {
+    let err = Python::attach(|py| -> PyErr {
         let code = CString::new("raise KeyError('nope')").unwrap();
         py.run(code.as_c_str(), None, None).unwrap_err()
     });

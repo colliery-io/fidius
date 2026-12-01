@@ -4,6 +4,12 @@
 
 ## 0.5.10 — host crates pass clippy with the interface macro (FIDIUS-T-0204)
 
+### Changed
+
+- **PyO3 0.29 (was 0.25): Python up to 3.15.** `fidius-python` and the
+  `python` feature of `fidius-host` build against PyO3 0.29, which supports
+  CPython 3.8 to 3.15 (FIDIUS-T-0204).
+
 ### Fixed
 
 - **`#[plugin_interface]` vtable code passes clippy in the host crate.** The

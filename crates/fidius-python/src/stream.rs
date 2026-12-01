@@ -62,7 +62,7 @@ impl PythonStream {
     /// Advance one item. Holds the GIL only for the duration of this call, so a
     /// slow downstream consumer never pins the interpreter.
     pub fn next(&self) -> PyStreamStep {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let it = self.iter.bind(py);
             match it.call_method0("__next__") {
                 Ok(item) => match pyobject_to_value(&item) {
@@ -82,7 +82,7 @@ impl PythonStream {
     /// context-manager `__exit__` runs (closing DB cursors, releasing handles).
     /// A no-op for iterables without `close` (e.g. a plain `list_iterator`).
     pub fn cancel(&self) {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let it = self.iter.bind(py);
             if let Ok(close) = it.getattr("close") {
                 let _ = close.call0();
@@ -99,7 +99,7 @@ mod tests {
     /// Build a `PythonStream` from a snippet that evaluates to an iterator.
     fn stream_from(code: &str) -> PythonStream {
         ensure_initialized();
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let obj = py
                 .eval(&std::ffi::CString::new(code).unwrap(), None, None)
                 .expect("eval");
@@ -152,7 +152,7 @@ mod tests {
     /// Run a snippet that binds `it` to an iterator/generator in fresh globals.
     fn gen_from_def(code: &str) -> PythonStream {
         ensure_initialized();
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let globals = pyo3::types::PyDict::new(py);
             py.run(&std::ffi::CString::new(code).unwrap(), Some(&globals), None)
                 .unwrap();
@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn cancel_runs_generator_finally() {
         ensure_initialized();
-        let (stream, globals) = Python::with_gil(|py| {
+        let (stream, globals) = Python::attach(|py| {
             let globals = pyo3::types::PyDict::new(py);
             py.run(
                 &std::ffi::CString::new(
@@ -191,7 +191,7 @@ mod tests {
         stream.cancel();
 
         // The generator's `finally` must have run.
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let g = globals.bind(py);
             let ran = g.get_item("ran").unwrap().unwrap();
             let cleanup: bool = ran.get_item("cleanup").unwrap().extract().unwrap();
