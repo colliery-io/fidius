@@ -2,7 +2,7 @@
 
 # Changelog
 
-## Unreleased
+## 0.5.10 — host crates pass clippy with the interface macro (FIDIUS-T-0204)
 
 ### Fixed
 
