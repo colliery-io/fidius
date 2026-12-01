@@ -1,0 +1,7 @@
+error[E0080]: evaluation panicked: async_workers must be from 1 to 256
+  --> tests/compile_fail/async_workers_out_of_range.rs:16:1
+   |
+16 | fidius_core::fidius_plugin_registry!(async_workers = 0);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `fidius_get_registry::_` failed here
+   |
+   = note: this error originates in the macro `$crate::panic::panic_2021` which comes from the expansion of the macro `fidius_core::fidius_plugin_registry` (in Nightly builds, run with -Z macro-backtrace for more info)

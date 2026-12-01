@@ -49,22 +49,37 @@ pub trait Greeter: Send + Sync {
 /// Build the macro-greeter component once and return its bytes.
 fn macro_greeter_component() -> &'static [u8] {
     static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
-    BYTES.get_or_init(|| {
+    greeter_component(&BYTES, "macro-greeter", "macro_greeter.wasm")
+}
+
+/// The same greeter built against the `fidius` facade only (FIDIUS-T-0219).
+fn facade_greeter_component() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    greeter_component(&BYTES, "facade-greeter", "facade_greeter.wasm")
+}
+
+fn greeter_component(cell: &'static OnceLock<Vec<u8>>, dir: &str, artifact: &str) -> &'static [u8] {
+    cell.get_or_init(|| {
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/wasm-fixtures/macro-greeter");
+            .join("../../tests/wasm-fixtures")
+            .join(dir);
         let status = Command::new("cargo")
             .args(["build", "--target", "wasm32-wasip2", "--release"])
             .current_dir(&fixture)
             .status()
             .expect("run `cargo build --target wasm32-wasip2` (see T-0094 for the toolchain)");
-        assert!(status.success(), "macro-greeter wasm build failed");
-        let art = fixture.join("target/wasm32-wasip2/release/macro_greeter.wasm");
+        assert!(status.success(), "{dir} wasm build failed");
+        let art = fixture.join("target/wasm32-wasip2/release").join(artifact);
         std::fs::read(&art).unwrap_or_else(|e| panic!("read {}: {e}", art.display()))
     })
 }
 
 /// Stage a `runtime = "wasm"` package containing the built component.
 fn stage_pkg(root: &std::path::Path) {
+    stage_pkg_with(root, macro_greeter_component());
+}
+
+fn stage_pkg_with(root: &std::path::Path, component: &[u8]) {
     let dir = root.join("macro-greeter-pkg");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -85,7 +100,29 @@ component = "macro_greeter.wasm"
 "#,
     )
     .unwrap();
-    std::fs::write(dir.join("macro_greeter.wasm"), macro_greeter_component()).unwrap();
+    std::fs::write(dir.join("macro_greeter.wasm"), component).unwrap();
+}
+
+#[test]
+fn a_greeter_built_against_the_facade_loads_and_calls() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    stage_pkg_with(tmp.path(), facade_greeter_component());
+    let host = PluginHost::builder()
+        .search_path(tmp.path())
+        .build()
+        .unwrap();
+    // The same host-side descriptor as the fidius-guest build: the hash check
+    // at load proves the facade guest has the same interface.
+    let handle = host
+        .load_wasm(
+            "macro-greeter-pkg",
+            &__fidius_Greeter::Greeter_WASM_DESCRIPTOR,
+        )
+        .expect("load_wasm of the facade-built component");
+    let greeting: String = handle.call_method(0, &("Ada".to_string(),)).unwrap();
+    assert_eq!(greeting, "Hello, Ada!");
+    let reversed = handle.call_method_raw(1, b"abcdef").unwrap();
+    assert_eq!(reversed, b"fedcba");
 }
 
 #[test]

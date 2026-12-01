@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "facade-async-fetcher"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+host = []
+
+[dependencies]
+# Only the facade, with WASI 0.3 (FIDIUS-T-0219).
+fidius = { path = "../../../crates/fidius", features = ["wasi-p3"] }
+wit-bindgen = "0.62"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

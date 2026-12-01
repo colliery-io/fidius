@@ -47,3 +47,8 @@ pub const STATUS_STREAM_END: i32 = -5;
 /// out-of-range index. Cannot occur through generated clients once the
 /// bind-time version/hash gate has passed.
 pub const STATUS_INVALID_INDEX: i32 = -6;
+
+/// An async call ended because the host cancelled it (FIDIUS-A-0012). The
+/// completion callback of a native async call gives this status, with no
+/// output, once the cancelled task has stopped.
+pub const STATUS_CANCELLED: i32 = -7;

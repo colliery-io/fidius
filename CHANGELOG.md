@@ -2,6 +2,113 @@
 
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **A WASM guest can depend on the `fidius` facade (FIDIUS-T-0219).** The
+  host-only `package` module of `fidius-core`, and its dependencies (`toml`,
+  `sha2`, `tar`, `bzip2`, `tempfile`), are now native-only. The `bzip2` C
+  build did not cross-compile, so before this no wasm build of `fidius`
+  worked, for WASI 0.2 or 0.3. A guest can now use `fidius` (with
+  `crate = "fidius"`) for `wasm32-wasip2`, and `fidius` with `wasi-p3` for
+  `wasm32-wasip3`. Native builds are unchanged.
+
+- **Worker count of a plugin's async runtime (FIDIUS-T-0209).** A host sets
+  it at load with `PluginHostBuilder::async_workers(n)`, through the new
+  optional `fidius_set_async_workers` export. A plugin author sets a default
+  with `fidius_plugin_registry!(async_workers = N)`, checked at compile time
+  (1 to 256). The host's value wins.
+  - A plugin without the export (no `async` feature, or built before it)
+    loads as before.
+  - A count out of range is refused at load with
+    `LoadError::AsyncWorkersRefused`.
+  - So is a count that differs from the one the runtime already runs with.
+    The same count is accepted, so a second load of a library still works.
+
+- **Native async entry points (FIDIUS-A-0012, FIDIUS-T-0207).** For each
+  `async fn` of an interface, a native plugin now also exports a start
+  function. Start returns a call handle at once and runs the method on the
+  plugin's runtime. The plugin calls the host's completion callback exactly
+  once, after the task has stopped, with:
+  - the result;
+  - a plugin error;
+  - a panic;
+  - or the new `STATUS_CANCELLED` after the host cancels.
+
+  The descriptor's `async_drop` is the host's last use of a handle, and
+  cancels a call that still runs. The output is lent to the callback for the
+  call only. The entry points are three new fields at the end of
+  `PluginDescriptor`; read them with `PluginDescriptor::async_methods()`,
+  which checks `descriptor_size`. A plugin built with 0.5.10 loads unchanged.
+  `ABI_VERSION` and interface hashes do not change. An async method whose
+  future is not `Send` still works: it runs on one plugin blocking thread.
+  The host side is FIDIUS-T-0208.
+- **Soak harness `fidius-soak`.** An unpublished crate that calls native and
+  WASM fixture plugins from many tasks for a fixed time, with a seeded random
+  mix of calls: sync calls, plugin errors, plugin panics, streams read to the
+  end or dropped early, host-function calls, today's async methods, and native
+  plugins loaded and unloaded in a loop. It reports memory, threads and open
+  file descriptors over the run, and call counts and latency by kind. A run
+  fails when a resource grows past its bound or a call gives an outcome its
+  kind does not allow. The nightly workflow runs it for 30 minutes
+  (report-only); a short run is a test in CI. See
+  `docs/src/content/docs/how-to/soak-test.md` (FIDIUS-T-0218).
+- **`async fn` in a WASM guest builds as a WASI 0.3 async export.** With the
+  new `wasi-p3` feature of `fidius-macro` and `fidius-guest` (off by default),
+  an `async fn` in `#[plugin_impl]` builds for target `wasm32-wasip3` as a
+  component-model async export: the WIT marks it `async func`. Sync methods in
+  the same interface stay plain `func` exports. `fidius_guest::http::p3`
+  (`get`, `post`, `send`) is an async wasi:http 0.3 client for those methods.
+  WASI 0.3 is pinned at 0.3.0 (`wasip3 = "=0.9.0"`), what wasmtime 51
+  provides. The guest crate needs `wit-bindgen = "0.62"`. Without the feature,
+  or on another wasm target, a wasm build of an interface with an `async fn`
+  fails with a clear error. Sync-only interfaces build for `wasm32-wasip2`
+  exactly as before. Interface hashes do not change. The host-side async call
+  is FIDIUS-T-0212 (FIDIUS-A-0012, FIDIUS-T-0211).
+  The `fidius` facade and `fidius-core` pass the `wasi-p3` feature through.
+
+### Changed
+
+- **A plugin's async runtime now has 1 worker by default (was one per
+  core)** (FIDIUS-T-0209). Async work is mostly I/O-bound, and each native
+  plugin has its own runtime: ten plugins on 16 cores had 160 worker threads.
+  A plugin that does CPU work between awaits can ask for more with
+  `fidius_plugin_registry!(async_workers = N)`; a host can set any plugin's
+  count with `PluginHostBuilder::async_workers(n)`.
+- **wasmtime 51 (was 46).** `wasmtime`, `wasmtime-wasi`, `wasmtime-wasi-io`
+  and `wasmtime-wasi-http` move together to 51, for WASI 0.3 (FIDIUS-A-0012,
+  FIDIUS-T-0206). **The `wasm` feature of `fidius-host` now needs Rust 1.97
+  or later** (wasmtime 51's minimum). No guest-facing change: the guest's
+  wasi:http pin stays at 0.2.6, and every existing WASM plugin loads
+  unchanged. `ABI_VERSION` is unchanged.
+- **Ported to the wasmtime 51 API, same behaviour:**
+  - the egress hook, the response hook's single retry and its body tee use
+    wasi-http's new `WasiHttpHooks::send_request`. `authorize` and the tee
+    priming still run at dispatch time. The guest's timeouts apply per
+    attempt, as before.
+  - `fs:ro` / `fs:rw` preopens use `FsPerms::ReadOnly` / `ReadWrite`.
+- **Resolve-and-pin keeps working on 51.** Wasmtime 51's
+  `ResolveAddressStream` cannot be built outside wasmtime-wasi, so fidius's
+  shadowed `wasi:sockets/ip-name-lookup` now has its own binding and resource
+  type. The binding uses a copy of wasmtime-wasi's WASI 0.2.12 WIT
+  (`crates/fidius-host/wit/name-lookup-shadow`). Re-copy it on each wasmtime
+  bump.
+- **Socket checks on wasmtime 51.** Wasmtime 51 changed which socket uses it
+  checks. fidius maps them so that the behaviour does not change:
+  - a UDP send (connect or datagram) goes to `authorize_udp`, as before;
+  - a received datagram is allowed under a `udp` grant, as before (51 adds
+    this check);
+  - the implicit bind of an outbound TCP connect, on the wildcard address
+    with port 0, is allowed under a `tcp` grant;
+  - an explicit bind, listen and accept stay denied.
+
+### Fixed
+
+- `cargo clippy -p fidius-host --features wasm -- -D warnings` passes again
+  (`type_complexity` on `set_resolver`, which now takes the existing
+  `Resolver` alias).
+
 ## 0.5.10 — host crates pass clippy with the interface macro (FIDIUS-T-0204)
 
 ### Changed

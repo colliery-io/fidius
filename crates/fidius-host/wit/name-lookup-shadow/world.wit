@@ -1,0 +1,11 @@
+// The world of fidius's shadowed `wasi:sockets/ip-name-lookup` (FIDIUS-I-0034,
+// FIDIUS-T-0206). `deps/` holds the parts of wasmtime-wasi 51's own WASI 0.2
+// WIT that this interface needs, copied as they are: `wasi:sockets` network,
+// instance-network and ip-name-lookup, and `wasi:io` error and poll. The
+// versions must equal the ones wasmtime-wasi links, or the shadow does not
+// replace upstream's instance. Re-copy them on each wasmtime bump.
+package fidius:name-lookup-shadow;
+
+world shadow {
+  import wasi:sockets/ip-name-lookup@0.2.12;
+}
