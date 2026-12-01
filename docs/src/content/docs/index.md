@@ -92,6 +92,7 @@ Architecture, design decisions, and the reasoning behind the system.
 - [Buffer Strategies Explained](explanation/buffer-strategies/)
 - [Wire Format](explanation/wire-format/)
 - [Streaming (server, client, bidirectional)](explanation/streaming/)
+- [Async Calls (cancel, time limits)](explanation/async-calls/)
 - [Configured Plugin Instances](explanation/configured-instances/)
 - [WASM Component ABI](explanation/wasm-component-abi/)
 - [Capabilities & the WASM Sandbox](explanation/wasm-capabilities/)
