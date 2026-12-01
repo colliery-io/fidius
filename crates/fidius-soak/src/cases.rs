@@ -52,6 +52,17 @@ pub enum Kind {
     WasmStream,
     #[cfg(feature = "wasm")]
     WasmStreamDropped,
+    /// An async WASM call on a per-call store (FIDIUS-T-0214).
+    #[cfg(feature = "wasm")]
+    WasmAsyncCall,
+    /// An async WASM call to a guest that loops, cancelled by a timeout: the
+    /// drop drops its store.
+    #[cfg(feature = "wasm")]
+    WasmAsyncCancelled,
+    /// A cancelled call on a configured instance, then a call that needs
+    /// the instance built again from its config.
+    #[cfg(feature = "wasm")]
+    WasmRebuilt,
 }
 
 /// Each kind of this build, with its weight.
@@ -78,6 +89,12 @@ pub const KINDS: &[(Kind, u32)] = &[
     (Kind::WasmStream, 5),
     #[cfg(feature = "wasm")]
     (Kind::WasmStreamDropped, 3),
+    #[cfg(feature = "wasm")]
+    (Kind::WasmAsyncCall, 10),
+    #[cfg(feature = "wasm")]
+    (Kind::WasmAsyncCancelled, 3),
+    #[cfg(feature = "wasm")]
+    (Kind::WasmRebuilt, 2),
 ];
 
 /// What a soak run does not cover. The report lists it.
@@ -113,6 +130,12 @@ impl Kind {
             Kind::WasmStream => "wasm_stream",
             #[cfg(feature = "wasm")]
             Kind::WasmStreamDropped => "wasm_stream_dropped",
+            #[cfg(feature = "wasm")]
+            Kind::WasmAsyncCall => "wasm_async_call",
+            #[cfg(feature = "wasm")]
+            Kind::WasmAsyncCancelled => "wasm_async_cancelled",
+            #[cfg(feature = "wasm")]
+            Kind::WasmRebuilt => "wasm_rebuilt",
         }
     }
 
@@ -209,6 +232,49 @@ impl Kind {
             Kind::WasmStream => stream(&p.wasm, rng).await,
             #[cfg(feature = "wasm")]
             Kind::WasmStreamDropped => stream_dropped(&p.wasm).await,
+            #[cfg(feature = "wasm")]
+            Kind::WasmAsyncCall => {
+                use crate::plugins::wasm::SPIN_ADD;
+                let (a, b) = (rng.below(1000) as u32, rng.below(1000) as u32);
+                let r = p
+                    .wasm_spin
+                    .call_async(SPIN_ADD, fidius_core::to_value(&(a, b)).unwrap())
+                    .await
+                    .and_then(|v| {
+                        from_value::<u32>(v).map_err(|e| CallError::Deserialization(e.to_string()))
+                    });
+                expect_value(r, a + b)
+            }
+            #[cfg(feature = "wasm")]
+            Kind::WasmAsyncCancelled => {
+                use crate::plugins::wasm::SPIN_SPIN;
+                let call = p.wasm_spin.call_async(SPIN_SPIN, fidius_core::Value::Unit);
+                match tokio::time::timeout(std::time::Duration::from_millis(2), call).await {
+                    Err(_) => Ok(Outcome::Ok),
+                    Ok(r) => Err(format!("a looping guest returned {r:?}")),
+                }
+            }
+            #[cfg(feature = "wasm")]
+            Kind::WasmRebuilt => {
+                use crate::plugins::wasm::{SPIN_CONFIG, SPIN_CONFIG_LEN, SPIN_SPIN};
+                let exec = &p.wasm_configured;
+                // Cancel a call on the configured instance (it may still be
+                // waiting for the instance when the limit fires).
+                let call = exec.call_async(SPIN_SPIN, fidius_core::Value::Unit);
+                if let Ok(r) = tokio::time::timeout(std::time::Duration::from_millis(5), call).await
+                {
+                    return Err(format!("a looping guest returned {r:?}"));
+                }
+                // The next call sees the config, on a rebuilt instance if
+                // the cancelled call had started.
+                let r = exec
+                    .call_async(SPIN_CONFIG_LEN, fidius_core::Value::Unit)
+                    .await
+                    .and_then(|v| {
+                        from_value::<i32>(v).map_err(|e| CallError::Deserialization(e.to_string()))
+                    });
+                expect_value(r, SPIN_CONFIG.len() as i32)
+            }
         }
     }
 }

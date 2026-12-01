@@ -28,7 +28,10 @@ rarely. The nightly workflow runs it for 30 minutes.
 1. The harness builds the fixture plugins and loads them:
    - `tests/test-plugin-soak`, a native plugin;
    - `tests/test-plugin-hostcall`, a native plugin that calls host functions;
-   - `tests/wasm-fixtures/soak`, a WASM plugin (only with the `wasm` feature).
+   - `tests/wasm-fixtures/soak`, a WASM plugin (only with the `wasm` feature);
+   - a small WASM guest in WAT, in `crates/fidius-soak/src/plugins.rs`, with a
+     method that loops for ever: async calls, cancelled calls, and a configured
+     instance that is built again after a cancel (only with the `wasm` feature).
 2. Many tasks make calls at the same time. Each task picks a kind of call at
    random, by weight, until the time ends.
 3. The harness reads the resident memory, the thread count and the count of
@@ -37,6 +40,9 @@ rarely. The nightly workflow runs it for 30 minutes.
    warm-up. The run fails when a number grew more than its bound.
 5. The run also fails when a call gives an outcome that its kind does not
    allow. For example, an echo call must give back its input.
+6. With the `wasm` feature, the run fails when a WASM store is left alive
+   after every call has ended. The report says how many times the configured
+   instance was built again.
 
 The kinds of call are in `crates/fidius-soak/src/cases.rs`. Each kind has a
 weight and the outcomes that it allows.

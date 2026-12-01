@@ -84,6 +84,13 @@ pub struct Plugins {
     pub host: Arc<CountingHost>,
     #[cfg(feature = "wasm")]
     pub wasm: Arc<PluginHandle>,
+    /// A WAT guest with a looping method, per-call stores (FIDIUS-T-0214).
+    #[cfg(feature = "wasm")]
+    pub wasm_spin: Arc<fidius_host::executor::WasmComponentExecutor>,
+    /// The same kind of guest, configured: one persistent store, rebuilt
+    /// after a cancelled call (FIDIUS-T-0214).
+    #[cfg(feature = "wasm")]
+    pub wasm_configured: Arc<fidius_host::executor::WasmComponentExecutor>,
     /// Keeps the staged WASM package on disk for the run.
     #[cfg(feature = "wasm")]
     _wasm_dir: tempfile::TempDir,
@@ -131,15 +138,108 @@ impl Plugins {
             #[cfg(feature = "wasm")]
             wasm: Arc::new(wasm),
             #[cfg(feature = "wasm")]
+            wasm_spin: Arc::new(wasm::spin(None)),
+            #[cfg(feature = "wasm")]
+            wasm_configured: Arc::new(wasm::spin(Some(wasm::SPIN_CONFIG))),
+            #[cfg(feature = "wasm")]
             _wasm_dir,
         }
     }
 }
 
 #[cfg(feature = "wasm")]
-mod wasm {
+pub mod wasm {
     use super::*;
     use std::process::Command;
+
+    use fidius_core::descriptor::BufferStrategyKind;
+    use fidius_host::executor::{WasmComponentExecutor, WasmMethod};
+    use fidius_host::{PluginInfo, PluginRuntimeKind};
+
+    /// A guest in WAT, so it needs no toolchain (FIDIUS-T-0214): `spin` loops
+    /// for ever, `add` returns, `config-len` gives the length of the config
+    /// that `fidius-configure` bound into this instance.
+    const SPIN_WAT: &str = r#"
+(component
+  (core module $m
+    (memory (export "mem") 1)
+    (global $heap (mut i32) (i32.const 1024))
+    (global $cfg_len (mut i32) (i32.const -1))
+    (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+      (local $p i32)
+      global.get $heap
+      local.set $p
+      local.get $p
+      local.get 3
+      i32.add
+      global.set $heap
+      local.get $p)
+    (func (export "configure") (param i32 i32)
+      local.get 1
+      global.set $cfg_len)
+    (func (export "config-len") (result i32)
+      global.get $cfg_len)
+    (func (export "spin") (result i64)
+      (loop $l (br $l))
+      unreachable)
+    (func (export "add") (param i32 i32) (result i32)
+      local.get 0
+      local.get 1
+      i32.add))
+  (core instance $i (instantiate $m))
+  (alias core export $i "mem" (core memory $mem))
+  (alias core export $i "realloc" (core func $realloc))
+  (func $configure (param "config" (list u8))
+    (canon lift (core func $i "configure") (memory $mem) (realloc $realloc)))
+  (func $config_len (result s32) (canon lift (core func $i "config-len")))
+  (func $spin (result u64) (canon lift (core func $i "spin")))
+  (func $add (param "a" u32) (param "b" u32) (result u32)
+    (canon lift (core func $i "add")))
+  (instance $iface
+    (export "fidius-configure" (func $configure))
+    (export "spin" (func $spin))
+    (export "add" (func $add))
+    (export "config-len" (func $config_len)))
+  (export "fidius:spin/spin@0.1.0" (instance $iface)))
+"#;
+
+    /// Method indices of the WAT guest.
+    pub const SPIN_SPIN: usize = 0;
+    pub const SPIN_ADD: usize = 1;
+    pub const SPIN_CONFIG_LEN: usize = 2;
+
+    /// The config bound into the configured spin instance.
+    pub const SPIN_CONFIG: &[u8] = b"soak-config";
+
+    /// The WAT guest; configured with `config` when given.
+    pub fn spin(config: Option<&[u8]>) -> WasmComponentExecutor {
+        let method = |name: &str| WasmMethod {
+            name: name.to_string(),
+            wire_raw: false,
+            streaming: false,
+        };
+        let info = PluginInfo {
+            name: "spin".into(),
+            interface_name: "spin".into(),
+            interface_hash: 0,
+            interface_version: 1,
+            capabilities: 0,
+            buffer_strategy: BufferStrategyKind::PluginAllocated,
+            runtime: PluginRuntimeKind::Wasm,
+        };
+        let mut exec = WasmComponentExecutor::from_component_bytes(
+            SPIN_WAT.as_bytes(),
+            "fidius:spin/spin@0.1.0".into(),
+            vec![method("spin"), method("add"), method("config-len")],
+            vec![],
+            info,
+        )
+        .expect("build the spin guest");
+        if let Some(cfg) = config {
+            exec.configure(cfg).expect("configure the spin guest");
+        }
+        exec
+    }
 
     pub fn load() -> (PluginHandle, tempfile::TempDir) {
         let fixture = repo_root().join("tests/wasm-fixtures/soak");

@@ -43,6 +43,21 @@
   - Wasmtime 51 marks its `p3` modules experimental; fidius uses them in one
     module, `executor/wasm/p3.rs`.
 
+- **Cancel of async WASM calls (FIDIUS-T-0214, FIDIUS-A-0012 section 4).**
+  - Dropping the future of `WasmComponentExecutor::call_async` drops the
+    call's store: the guest call ends and its sockets close. Other calls in
+    flight are not touched.
+  - A configured WASM instance runs one call at a time: a second call waits
+    until the first ends or is dropped.
+  - A dropped call on a configured instance drops the instance's store. The
+    next call builds the instance again from its saved config; in-memory
+    state is lost. A build that fails gives that call a `CallError::Backend`,
+    and the next call tries again.
+  - Before this, a dropped call left the configured store as the interrupted
+    call left it.
+  - The soak harness has cases for an async WASM call, a cancelled call and
+    a rebuilt instance, and fails when a WASM store is left alive.
+
 - **A WASM guest can depend on the `fidius` facade (FIDIUS-T-0219).** The
   host-only `package` module of `fidius-core`, and its dependencies (`toml`,
   `sha2`, `tar`, `bzip2`, `tempfile`), are now native-only. The `bzip2` C
