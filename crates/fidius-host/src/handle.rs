@@ -29,6 +29,8 @@
 //! currency — so the **cdylib path stays byte-identical** to before this
 //! refactor (`bincode(input)` straight to the FFI; `Value` is never involved).
 
+use std::sync::Arc;
+
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -48,7 +50,7 @@ use crate::types::PluginInfo;
 ///
 /// One variant per runtime. The WASM variant lands in Phase 2.
 enum Backend {
-    Cdylib(CdylibExecutor),
+    Cdylib(Arc<CdylibExecutor>),
     /// `.py` package via `fidius-python`'s embedded interpreter. Only present
     /// when the `python` feature is enabled.
     #[cfg(feature = "python")]
@@ -73,7 +75,7 @@ impl PluginHandle {
     /// Create a `PluginHandle` from a freshly loaded cdylib plugin.
     pub fn from_loaded(plugin: crate::loader::LoadedPlugin) -> Self {
         Self {
-            backend: Backend::Cdylib(CdylibExecutor::from_loaded(plugin)),
+            backend: Backend::Cdylib(Arc::new(CdylibExecutor::from_loaded(plugin))),
         }
     }
 
@@ -82,7 +84,7 @@ impl PluginHandle {
     /// rlib). No dylib is loaded. Used by `Client::in_process(plugin_name)`.
     pub fn from_descriptor(desc: &'static PluginDescriptor) -> Result<Self, LoadError> {
         Ok(Self {
-            backend: Backend::Cdylib(CdylibExecutor::from_descriptor(desc)?),
+            backend: Backend::Cdylib(Arc::new(CdylibExecutor::from_descriptor(desc)?)),
         })
     }
 
@@ -98,7 +100,9 @@ impl PluginHandle {
         let cfg = fidius_core::wire::serialize(config)
             .map_err(|e| LoadError::ConfigSerialization(e.to_string()))?;
         Ok(Self {
-            backend: Backend::Cdylib(CdylibExecutor::from_descriptor_with_config(desc, &cfg)?),
+            backend: Backend::Cdylib(Arc::new(CdylibExecutor::from_descriptor_with_config(
+                desc, &cfg,
+            )?)),
         })
     }
 
@@ -121,7 +125,9 @@ impl PluginHandle {
         let cfg = fidius_core::wire::serialize(config)
             .map_err(|e| LoadError::ConfigSerialization(e.to_string()))?;
         Ok(Self {
-            backend: Backend::Cdylib(CdylibExecutor::from_loaded_with_config(plugin, &cfg)),
+            backend: Backend::Cdylib(Arc::new(CdylibExecutor::from_loaded_with_config(
+                plugin, &cfg,
+            ))),
         })
     }
 
@@ -183,6 +189,47 @@ impl PluginHandle {
                 let out = ValueExecutor::call(e, index, args)?;
                 fidius_core::from_value(out)
                     .map_err(|err| CallError::Deserialization(err.to_string()))
+            }
+        }
+    }
+
+    /// Call a plugin method as a future the host awaits on its own tokio
+    /// runtime (FIDIUS-A-0012).
+    ///
+    /// For a native (cdylib) plugin: a method with an async entry point holds
+    /// no host thread while the plugin awaits, and dropping the future
+    /// cancels the call at its next await point. A sync method, or a plugin
+    /// built before the entry points existed, runs on a blocking thread and
+    /// cannot be cancelled. See [`CdylibExecutor::call_method_async`].
+    ///
+    /// Python and WASM plugins are not wired yet (FIDIUS-T-0215): they give
+    /// `CallError::Backend`.
+    ///
+    /// The future owns what it needs (`'static`): a host can spawn it.
+    /// No built-in timeout: wrap the future in `tokio::time::timeout`.
+    #[cfg(feature = "async")]
+    pub fn call_method_async<I, O>(
+        &self,
+        index: usize,
+        input: &I,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<O, CallError>> + Send + 'static>>
+    where
+        I: Serialize,
+        O: DeserializeOwned + Send + 'static,
+    {
+        match &self.backend {
+            Backend::Cdylib(e) => Box::pin(e.call_method_async(index, input)),
+            #[allow(unreachable_patterns)]
+            _ => {
+                let runtime = format!("{:?}", self.info().runtime).to_lowercase();
+                Box::pin(async move {
+                    Err(CallError::Backend {
+                        runtime,
+                        message:
+                            "call_method_async is not wired for this runtime yet (FIDIUS-T-0215)"
+                                .into(),
+                    })
+                })
             }
         }
     }

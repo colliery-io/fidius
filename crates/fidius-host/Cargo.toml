@@ -31,6 +31,9 @@ wasm = [
 # cdylib/Python/WASM dispatch is unchanged whether or not this is enabled, so
 # consumers that never stream don't pull in futures/async-trait/tokio.
 streaming = ["dep:futures", "dep:async-trait", "dep:tokio"]
+# Async calls to native plugins (FIDIUS-A-0012, FIDIUS-T-0208):
+# `PluginHandle::call_method_async` and `CdylibExecutor::call_method_async`.
+async = ["dep:tokio"]
 
 [dependencies]
 fidius-core = { path = "../fidius-core", version = "0.5.10" }
@@ -86,7 +89,7 @@ tempfile = "3"
 http = "1"
 # Async test driver + combinators for the `streaming` feature tests.
 futures = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 ed25519-dalek = { workspace = true }
 serde = { workspace = true }
 # The macros, so the macro_wasm E2E can define an interface and use the

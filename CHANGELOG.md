@@ -6,6 +6,26 @@
 
 ### Added
 
+- **Async calls to native plugins (FIDIUS-A-0012, FIDIUS-T-0208).** With the
+  new `async` feature of `fidius-host`:
+  - `PluginHandle::call_method_async` and
+    `CdylibExecutor::call_method_async` give a `'static` future that a host
+    awaits on its own tokio runtime.
+  - For a method with a native async entry point (FIDIUS-T-0207), no host
+    thread is held while the plugin awaits. Dropping the future cancels the
+    call at its next await point.
+  - A sync method, or a plugin built before the entry points existed, runs
+    on a blocking thread. It has no real cancel.
+  - A call in flight keeps the plugin instance alive until the plugin's
+    completion, also after a cancel or a drop of the handle.
+  - A library whose async runtime has started is never unloaded, because
+    its runtime threads run its code.
+  - Errors are the same `CallError` values as the sync call.
+  - Python and WASM plugins give `CallError::Backend` from
+    `call_method_async` until FIDIUS-T-0215.
+  - The soak harness has cases for an async call, a cancelled call and the
+    fallback.
+
 - **A WASM guest can depend on the `fidius` facade (FIDIUS-T-0219).** The
   host-only `package` module of `fidius-core`, and its dependencies (`toml`,
   `sha2`, `tar`, `bzip2`, `tempfile`), are now native-only. The `bzip2` C
@@ -104,6 +124,13 @@
   - an explicit bind, listen and accept stay denied.
 
 ### Fixed
+
+- **`fidius-test`'s `dylib_fixture` no longer builds one fixture twice at
+  once.** Parallel tests could run two `cargo build`s of the same fixture,
+  and the dylib could be replaced on disk between two loads. On macOS a
+  replaced file loads as a separate image with its own statics, so a test
+  could observe a different copy of the plugin. The cache lock is now held
+  through the build (found in FIDIUS-T-0208).
 
 - `cargo clippy -p fidius-host --features wasm -- -D warnings` passes again
   (`type_complexity` on `set_resolver`, which now takes the existing

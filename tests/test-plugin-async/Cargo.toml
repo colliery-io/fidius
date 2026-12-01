@@ -1,0 +1,15 @@
+[package]
+name = "test-plugin-async"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+host = ["fidius/host"]
+
+[dependencies]
+fidius = { path = "../../crates/fidius", features = ["async"] }
+tokio = { version = "1", features = ["time"] }

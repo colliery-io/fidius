@@ -94,12 +94,15 @@ impl DylibFixtureBuilder {
             release: self.release,
         };
 
-        {
-            let guard = cache.lock().expect("dylib fixture cache poisoned");
-            if let Some(existing) = guard.get(&key) {
-                // Cached. Signing was handled on first build; ignore new key.
-                return existing.clone();
-            }
+        // Hold the lock through the build. Tests run in parallel: without
+        // it, two tests can build the same fixture at once, and the dylib
+        // can be replaced on disk between two loads. On macOS a replaced
+        // file loads as a separate image, with its own statics (found in
+        // FIDIUS-T-0208).
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = guard.get(&key) {
+            // Cached. Signing was handled on first build; ignore new key.
+            return existing.clone();
         }
 
         let fixture = build_uncached(&self.plugin_dir, self.release);
@@ -108,10 +111,7 @@ impl DylibFixtureBuilder {
                 .expect("sign_dylib failed for fixture plugin");
         }
 
-        cache
-            .lock()
-            .expect("dylib fixture cache poisoned")
-            .insert(key, fixture.clone());
+        guard.insert(key, fixture.clone());
         fixture
     }
 }

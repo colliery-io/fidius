@@ -269,10 +269,18 @@ impl CdylibExecutor {
 
         let input_bytes =
             wire::serialize(input).map_err(|e| CallError::Serialization(e.to_string()))?;
+        self.call_bytes(index, &input_bytes)
+    }
 
+    /// The sync call with input already encoded: by buffer strategy.
+    fn call_bytes<O: DeserializeOwned>(
+        &self,
+        index: usize,
+        input_bytes: &[u8],
+    ) -> Result<O, CallError> {
         match self.info.buffer_strategy {
-            BufferStrategyKind::PluginAllocated => self.call_plugin_allocated(index, &input_bytes),
-            BufferStrategyKind::Arena => self.call_arena(index, &input_bytes),
+            BufferStrategyKind::PluginAllocated => self.call_plugin_allocated(index, input_bytes),
+            BufferStrategyKind::Arena => self.call_arena(index, input_bytes),
         }
     }
 
@@ -1103,4 +1111,218 @@ fn pump_stream_handle(
         rx.recv().await.map(|item| (item, rx))
     });
     crate::stream::ChunkStream::new(body)
+}
+
+/// Native async calls (FIDIUS-A-0012, FIDIUS-T-0208).
+#[cfg(feature = "async")]
+mod async_call {
+    use super::*;
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    use fidius_core::descriptor::AsyncMethodEntry;
+
+    /// What the completion callback sends to the waiting future.
+    type Outcome = (i32, Vec<u8>);
+
+    /// The host context of one call. Boxed for the plugin as `ctx`; the
+    /// completion callback reclaims it exactly once. It holds the executor,
+    /// so the plugin instance lives until the completion, even when the
+    /// host dropped the future (a cancel) or the handle.
+    struct Ctx {
+        tx: tokio::sync::oneshot::Sender<Outcome>,
+        _executor: Arc<CdylibExecutor>,
+    }
+
+    unsafe extern "C" fn on_complete(
+        ctx: *mut c_void,
+        status: i32,
+        out_ptr: *const u8,
+        out_len: u32,
+    ) {
+        // SAFETY: `ctx` is the box from `start`, and the plugin calls this
+        // exactly once (the `AsyncCompletionFn` contract).
+        let ctx = unsafe { Box::from_raw(ctx as *mut Ctx) };
+        let out = if out_ptr.is_null() || out_len == 0 {
+            Vec::new()
+        } else {
+            // The output is lent for this call only: copy it.
+            unsafe { std::slice::from_raw_parts(out_ptr, out_len as usize) }.to_vec()
+        };
+        // The future may be gone (cancelled): then nobody waits.
+        let _ = ctx.tx.send((status, out));
+        // Dropping `ctx` may drop the last executor reference, which destroys
+        // the instance here, on a plugin thread. The library stays loaded
+        // (`pin_library`), so the plugin's code is still there.
+    }
+
+    /// The host's side of a started call: its drop is `async_drop`, the
+    /// host's one last use of the handle. Before the completion that is a
+    /// cancel.
+    struct Started {
+        handle: *mut c_void,
+        drop_fn: unsafe extern "C" fn(*mut c_void),
+    }
+
+    // SAFETY: the handle is an opaque token of the plugin, valid on any
+    // thread; `drop_fn` is safe to call from any thread.
+    unsafe impl Send for Started {}
+
+    impl Drop for Started {
+        fn drop(&mut self) {
+            unsafe { (self.drop_fn)(self.handle) };
+        }
+    }
+
+    /// Keep a library loaded for the rest of the process once its async
+    /// runtime may run: the runtime's worker threads run code from the
+    /// library, so unloading it would be unsafe (FIDIUS-T-0208).
+    fn pin_library(library: &Arc<Library>) {
+        static PINNED: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+        let key = Arc::as_ptr(library) as usize;
+        let mut pinned = PINNED.lock().unwrap_or_else(|e| e.into_inner());
+        if pinned.get_or_insert_with(HashSet::new).insert(key) {
+            std::mem::forget(Arc::clone(library));
+        }
+    }
+
+    impl CdylibExecutor {
+        /// The async entry point of method `index`, if the plugin has one.
+        fn async_entry(
+            &self,
+        ) -> impl Fn(usize) -> Option<(AsyncMethodEntry, unsafe extern "C" fn(*mut c_void))> + '_
+        {
+            move |index| {
+                // SAFETY: `descriptor` is valid for the executor's lifetime.
+                let desc = unsafe { &*self.descriptor };
+                let drop_fn = desc.async_drop_fn()?;
+                let entry = unsafe { desc.async_methods() }
+                    .iter()
+                    .find(|e| e.method_index as usize == index)
+                    .copied()?;
+                Some((entry, drop_fn))
+            }
+        }
+
+        /// Whether method `index` has a native async entry point.
+        pub fn has_async_entry(&self, index: usize) -> bool {
+            (self.async_entry())(index).is_some()
+        }
+
+        /// Call method `index` as a future the host awaits on its own tokio
+        /// runtime (FIDIUS-A-0012, FIDIUS-T-0208).
+        ///
+        /// The input is encoded at once; the future owns what it needs
+        /// (`'static`), so a host can spawn it.
+        ///
+        /// - A method with a native async entry point holds no host thread
+        ///   while the plugin awaits. Dropping the future cancels the call:
+        ///   the plugin task stops at its next await point. A plugin stuck in
+        ///   sync code cannot be stopped; the future still ends at once.
+        /// - A sync method, or a plugin built before the entry points
+        ///   existed, runs the sync call on a blocking thread. There is no
+        ///   real cancel: dropping the future leaves the call to finish.
+        ///
+        /// A call in flight keeps the plugin instance alive until the
+        /// plugin's completion, also after a cancel or a drop of the handle.
+        /// Errors are the same `CallError` values as [`Self::call_method`].
+        /// No built-in timeout: wrap the future in `tokio::time::timeout`.
+        pub fn call_method_async<I, O>(
+            self: &Arc<Self>,
+            index: usize,
+            input: &I,
+        ) -> impl std::future::Future<Output = Result<O, CallError>> + Send + 'static
+        where
+            I: Serialize,
+            O: DeserializeOwned + Send + 'static,
+        {
+            let prepared = if index >= self.method_count as usize {
+                Err(CallError::InvalidMethodIndex {
+                    index,
+                    count: self.method_count,
+                })
+            } else {
+                wire::serialize(input).map_err(|e| CallError::Serialization(e.to_string()))
+            };
+            let exec = Arc::clone(self);
+            async move { exec.run_async(index, prepared?).await }
+        }
+
+        async fn run_async<O>(
+            self: Arc<Self>,
+            index: usize,
+            input_bytes: Vec<u8>,
+        ) -> Result<O, CallError>
+        where
+            O: DeserializeOwned + Send + 'static,
+        {
+            let Some((entry, drop_fn)) = (self.async_entry())(index) else {
+                // The fallback: the sync call on a blocking thread.
+                return tokio::task::spawn_blocking(move || {
+                    self.call_bytes::<O>(index, &input_bytes)
+                })
+                .await
+                .unwrap_or_else(|e| Err(CallError::Panic(format!("blocking call failed: {e}"))));
+            };
+
+            if let Some(library) = &self._library {
+                pin_library(library);
+            }
+            let (tx, rx) = tokio::sync::oneshot::channel::<Outcome>();
+            let started = {
+                let ctx = Box::into_raw(Box::new(Ctx {
+                    tx,
+                    _executor: Arc::clone(&self),
+                }));
+                // SAFETY: the instance lives as long as `ctx` holds the
+                // executor; the plugin decodes the input before `start`
+                // returns.
+                let handle = unsafe {
+                    (entry.start)(
+                        self.instance,
+                        input_bytes.as_ptr(),
+                        input_bytes.len() as u32,
+                        on_complete,
+                        ctx as *mut c_void,
+                    )
+                };
+                Started { handle, drop_fn }
+            };
+            drop(input_bytes);
+            let outcome = rx.await;
+            // After the completion: release the handle.
+            drop(started);
+            let (status, out) = outcome.map_err(|_| CallError::UnknownStatus {
+                code: STATUS_CANCELLED,
+            })?;
+            decode(status, &out)
+        }
+    }
+
+    /// Turn a completion into the same result the sync call gives.
+    fn decode<O: DeserializeOwned>(status: i32, out: &[u8]) -> Result<O, CallError> {
+        match status {
+            STATUS_OK => {
+                wire::deserialize(out).map_err(|e| CallError::Deserialization(e.to_string()))
+            }
+            STATUS_SERIALIZATION_ERROR => {
+                Err(CallError::Serialization("FFI serialization failed".into()))
+            }
+            STATUS_PLUGIN_ERROR => {
+                if out.is_empty() {
+                    return Err(CallError::Plugin(PluginError::new(
+                        "UNKNOWN",
+                        "plugin returned error but no error data",
+                    )));
+                }
+                let err: PluginError = wire::deserialize(out)
+                    .map_err(|e| CallError::Deserialization(e.to_string()))?;
+                Err(CallError::Plugin(err))
+            }
+            STATUS_PANIC => Err(CallError::Panic(
+                wire::deserialize::<String>(out).unwrap_or_else(|_| "unknown panic".into()),
+            )),
+            code => Err(CallError::UnknownStatus { code }),
+        }
+    }
 }
