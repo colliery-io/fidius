@@ -58,6 +58,7 @@
   fails with a clear error. Sync-only interfaces build for `wasm32-wasip2`
   exactly as before. Interface hashes do not change. The host-side async call
   is FIDIUS-T-0212 (FIDIUS-A-0012, FIDIUS-T-0211).
+  The `fidius` facade and `fidius-core` pass the `wasi-p3` feature through.
 
 ### Changed
 

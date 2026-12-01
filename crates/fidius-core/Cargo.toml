@@ -8,6 +8,8 @@ repository = "https://github.com/colliery-io/fidius"
 
 [features]
 async = ["tokio"]
+# WASI 0.3 guests: async exports and the `http::p3` client (FIDIUS-T-0211).
+wasi-p3 = ["fidius-guest/wasi-p3"]
 
 [dependencies]
 # Guest-essential types live here (wasm-buildable); re-exported by this crate.
