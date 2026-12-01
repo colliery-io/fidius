@@ -70,11 +70,37 @@ pub fn get_registry() -> &'static PluginRegistry {
 /// host interfaces this plugin can consume (every `#[fidius::host_interface]`
 /// trait linked into the dylib). Plugins that use no host interface export an
 /// empty registry — the host binds nothing and behavior is unchanged.
+///
+/// With the `async` feature it also emits the optional
+/// `fidius_set_async_workers` export, through which a host sets the worker
+/// count of the plugin's async runtime (FIDIUS-T-0209). The plugin author can
+/// give a default, from 1 to 256 (without one, and without a host value, the
+/// runtime has 1 worker):
+///
+/// ```ignore
+/// fidius::fidius_plugin_registry!(async_workers = 4);
+/// ```
 #[macro_export]
 macro_rules! fidius_plugin_registry {
     () => {
+        $crate::__fidius_registry_exports!({});
+    };
+    // The plugin author's default worker count for the plugin's async
+    // runtime (FIDIUS-T-0209). A host's `async_workers` overrides it.
+    (async_workers = $n:expr $(,)?) => {
+        $crate::__fidius_registry_exports!({
+            $crate::__fidius_author_workers!($n);
+        });
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __fidius_registry_exports {
+    ($on_load:block) => {
         #[no_mangle]
         pub extern "C" fn fidius_get_registry() -> *const $crate::descriptor::PluginRegistry {
+            $on_load
             $crate::registry::get_registry() as *const _
         }
 
@@ -82,5 +108,53 @@ macro_rules! fidius_plugin_registry {
         pub extern "C" fn fidius_get_host_imports() -> *const $crate::host_ffi::HostImportRegistry {
             $crate::host_registry::get_host_import_registry() as *const _
         }
+
+        $crate::__fidius_async_exports!();
+    };
+}
+
+/// The optional `fidius_set_async_workers` export (FIDIUS-T-0209): the host
+/// sets the worker count of the plugin's async runtime at load. Only a plugin
+/// built with the `async` feature has a runtime, so only it exports this.
+#[cfg(feature = "async")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __fidius_async_exports {
+    () => {
+        #[no_mangle]
+        pub extern "C" fn fidius_set_async_workers(n: u32) -> i32 {
+            $crate::async_runtime::set_host_workers(n)
+        }
+    };
+}
+
+#[cfg(not(feature = "async"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __fidius_async_exports {
+    () => {};
+}
+
+#[cfg(feature = "async")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __fidius_author_workers {
+    ($n:expr) => {{
+        const __FIDIUS_ASYNC_WORKERS: u32 = $n;
+        const _: () = assert!(
+            __FIDIUS_ASYNC_WORKERS >= 1
+                && __FIDIUS_ASYNC_WORKERS <= $crate::async_runtime::MAX_ASYNC_WORKERS,
+            "async_workers must be from 1 to 256"
+        );
+        $crate::async_runtime::set_author_workers(__FIDIUS_ASYNC_WORKERS);
+    }};
+}
+
+#[cfg(not(feature = "async"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __fidius_author_workers {
+    ($n:expr) => {
+        compile_error!("`async_workers` needs the `async` feature of fidius")
     };
 }

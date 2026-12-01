@@ -107,6 +107,10 @@ pub enum LoadError {
     #[error("host import registry invalid: {reason}")]
     HostImportRegistryInvalid { reason: String },
 
+    /// The plugin refused the host's async worker count (FIDIUS-T-0209).
+    #[error("plugin refused async worker count {requested}: {reason}")]
+    AsyncWorkersRefused { requested: u32, reason: String },
+
     /// The plugin's bind shim rejected an offered host-function table (e.g.
     /// the interface was already bound for this library).
     #[error("binding host interface '{interface}' failed: {message} (status {code})")]

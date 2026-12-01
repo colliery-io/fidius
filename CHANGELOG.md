@@ -6,6 +6,18 @@
 
 ### Added
 
+- **Worker count of a plugin's async runtime (FIDIUS-T-0209).** A host sets
+  it at load with `PluginHostBuilder::async_workers(n)`, through the new
+  optional `fidius_set_async_workers` export. A plugin author sets a default
+  with `fidius_plugin_registry!(async_workers = N)`, checked at compile time
+  (1 to 256). The host's value wins.
+  - A plugin without the export (no `async` feature, or built before it)
+    loads as before.
+  - A count out of range is refused at load with
+    `LoadError::AsyncWorkersRefused`.
+  - So is a count that differs from the one the runtime already runs with.
+    The same count is accepted, so a second load of a library still works.
+
 - **Native async entry points (FIDIUS-A-0012, FIDIUS-T-0207).** For each
   `async fn` of an interface, a native plugin now also exports a start
   function. Start returns a call handle at once and runs the method on the
@@ -37,6 +49,12 @@
 
 ### Changed
 
+- **A plugin's async runtime now has 1 worker by default (was one per
+  core)** (FIDIUS-T-0209). Async work is mostly I/O-bound, and each native
+  plugin has its own runtime: ten plugins on 16 cores had 160 worker threads.
+  A plugin that does CPU work between awaits can ask for more with
+  `fidius_plugin_registry!(async_workers = N)`; a host can set any plugin's
+  count with `PluginHostBuilder::async_workers(n)`.
 - **wasmtime 51 (was 46).** `wasmtime`, `wasmtime-wasi`, `wasmtime-wasi-io`
   and `wasmtime-wasi-http` move together to 51, for WASI 0.3 (FIDIUS-A-0012,
   FIDIUS-T-0206). **The `wasm` feature of `fidius-host` now needs Rust 1.97

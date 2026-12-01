@@ -35,6 +35,9 @@ pub struct PluginHost {
     trusted_keys: Vec<VerifyingKey>,
     expected_hash: Option<u64>,
     expected_strategy: Option<BufferStrategyKind>,
+    /// Worker count for the async runtime of each native plugin it loads
+    /// (FIDIUS-T-0209). `None`: the plugin's own default, or 1.
+    async_workers: Option<u32>,
     /// Host-wide default `wasi:http` egress policy (FIDIUS-I-0027). Applied to
     /// every `load_wasm`; `load_wasm_with_egress` overrides it per plugin. `None`
     /// → no egress (a guest importing `wasi:http` fails closed at load).
@@ -50,11 +53,27 @@ pub struct PluginHostBuilder {
     trusted_keys: Vec<VerifyingKey>,
     expected_hash: Option<u64>,
     expected_strategy: Option<BufferStrategyKind>,
+    async_workers: Option<u32>,
     #[cfg(feature = "wasm")]
     egress: Option<Arc<dyn crate::executor::wasm::EgressPolicy>>,
 }
 
 impl PluginHostBuilder {
+    /// Set the worker count of the async runtime of each native plugin this
+    /// host loads (FIDIUS-T-0209), from 1 to 256. It overrides the plugin
+    /// author's default. Without it, a plugin's runtime has its author's
+    /// default, or 1 worker.
+    ///
+    /// The count is sent at load, through the plugin's optional
+    /// `fidius_set_async_workers` export; a plugin without that export (no
+    /// `async` feature, or built before the export existed) loads as before. A plugin
+    /// whose runtime already runs with a different count fails to load with
+    /// [`LoadError::AsyncWorkersRefused`].
+    pub fn async_workers(mut self, n: u32) -> Self {
+        self.async_workers = Some(n);
+        self
+    }
+
     fn new() -> Self {
         Self {
             search_paths: Vec::new(),
@@ -63,6 +82,7 @@ impl PluginHostBuilder {
             trusted_keys: Vec::new(),
             expected_hash: None,
             expected_strategy: None,
+            async_workers: None,
             #[cfg(feature = "wasm")]
             egress: None,
         }
@@ -135,6 +155,7 @@ impl PluginHostBuilder {
             trusted_keys: self.trusted_keys,
             expected_hash: self.expected_hash,
             expected_strategy: self.expected_strategy,
+            async_workers: self.async_workers,
             #[cfg(feature = "wasm")]
             egress: self.egress,
         })
@@ -270,6 +291,9 @@ impl PluginHost {
                                     self.expected_hash,
                                     self.expected_strategy,
                                 )?;
+                                if let Some(n) = self.async_workers {
+                                    set_async_workers(&plugin.library, n)?;
+                                }
                                 return Ok(plugin);
                             }
                         }
@@ -650,5 +674,32 @@ fn is_dylib(path: &Path) -> bool {
         ext == "dll"
     } else {
         ext == "so"
+    }
+}
+
+/// Send the host's async worker count to a loaded library (FIDIUS-T-0209),
+/// through its optional `fidius_set_async_workers` export. A library without
+/// the export is skipped.
+pub(crate) fn set_async_workers(library: &libloading::Library, n: u32) -> Result<(), LoadError> {
+    type SetWorkersFn = unsafe extern "C" fn(u32) -> i32;
+    let set: libloading::Symbol<SetWorkersFn> =
+        match unsafe { library.get(b"fidius_set_async_workers") } {
+            Ok(sym) => sym,
+            Err(_) => return Ok(()),
+        };
+    match unsafe { set(n) } {
+        0 => Ok(()),
+        -1 => Err(LoadError::AsyncWorkersRefused {
+            requested: n,
+            reason: "the count must be from 1 to 256".into(),
+        }),
+        -2 => Err(LoadError::AsyncWorkersRefused {
+            requested: n,
+            reason: "the plugin's async runtime already runs with a different count".into(),
+        }),
+        code => Err(LoadError::AsyncWorkersRefused {
+            requested: n,
+            reason: format!("unknown status {code}"),
+        }),
     }
 }

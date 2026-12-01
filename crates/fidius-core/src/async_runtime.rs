@@ -19,17 +19,90 @@
 //! The generated sync shims call `FIDIUS_RUNTIME.block_on(...)` for async methods.
 //!
 //! It also runs the native async entry points (FIDIUS-A-0012, FIDIUS-T-0207):
-//! [`start_call`] starts a call and gives a handle; the completion callback
-//! fires exactly once, after the task has stopped; [`async_drop`] is the
-//! host's last use of the handle, and cancels a call that still runs.
+//! [`start_send`] or [`start_local`] starts a call and gives a handle; the
+//! completion callback fires exactly once, after the task has stopped;
+//! [`async_drop`] is the host's last use of the handle, and cancels a call
+//! that still runs.
+//!
+//! The runtime's worker count (FIDIUS-T-0209) is, in this order: the host's
+//! value (the `fidius_set_async_workers` export, [`set_host_workers`]), the
+//! plugin author's default (`fidius_plugin_registry!(async_workers = N)`,
+//! [`set_author_workers`]), or 1. It is fixed when the runtime starts, at the
+//! first async call.
+
+/// The most worker threads a plugin runtime may have.
+pub const MAX_ASYNC_WORKERS: u32 = 256;
+
+/// [`set_host_workers`]: the value is in effect.
+pub const WORKERS_OK: i32 = 0;
+/// [`set_host_workers`]: 0, or more than [`MAX_ASYNC_WORKERS`].
+pub const WORKERS_INVALID: i32 = -1;
+/// [`set_host_workers`]: the runtime already runs with a different count.
+pub const WORKERS_TOO_LATE: i32 = -2;
+
+#[derive(Default)]
+struct WorkerConfig {
+    author: Option<u32>,
+    host: Option<u32>,
+    /// The count the runtime was built with; `None` until it starts.
+    built: Option<u32>,
+}
+
+static WORKER_CONFIG: std::sync::Mutex<WorkerConfig> = std::sync::Mutex::new(WorkerConfig {
+    author: None,
+    host: None,
+    built: None,
+});
+
+fn worker_config() -> std::sync::MutexGuard<'static, WorkerConfig> {
+    WORKER_CONFIG.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The plugin author's default worker count. Called by
+/// `fidius_plugin_registry!(async_workers = N)` when the host reads the
+/// registry; the macro checks `N` at compile time.
+#[doc(hidden)]
+pub fn set_author_workers(n: u32) {
+    if (1..=MAX_ASYNC_WORKERS).contains(&n) {
+        worker_config().author = Some(n);
+    }
+}
+
+/// The host's worker count, behind the `fidius_set_async_workers` export.
+/// Gives [`WORKERS_OK`], [`WORKERS_INVALID`] or [`WORKERS_TOO_LATE`]. After
+/// the runtime has started, the same count is accepted and a different one
+/// is refused.
+pub fn set_host_workers(n: u32) -> i32 {
+    if !(1..=MAX_ASYNC_WORKERS).contains(&n) {
+        return WORKERS_INVALID;
+    }
+    let mut cfg = worker_config();
+    match cfg.built {
+        Some(built) if built != n => WORKERS_TOO_LATE,
+        _ => {
+            cfg.host = Some(n);
+            WORKERS_OK
+        }
+    }
+}
+
+/// The worker count the runtime runs with, or `None` before it starts.
+pub fn workers_in_effect() -> Option<u32> {
+    worker_config().built
+}
 
 /// The shared tokio runtime for this dylib.
 ///
 /// Initialized on first use. One runtime per dylib, shared across all
-/// plugin implementations.
+/// plugin implementations. Its worker count: see the module docs.
 pub static FIDIUS_RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> =
     std::sync::LazyLock::new(|| {
+        let mut cfg = worker_config();
+        let workers = cfg.host.or(cfg.author).unwrap_or(1);
+        cfg.built = Some(workers);
+        drop(cfg);
         tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(workers as usize)
             .enable_all()
             .build()
             .expect("failed to create fidius async runtime")
