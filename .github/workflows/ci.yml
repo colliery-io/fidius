@@ -36,7 +36,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macOS runs only for releases (publish.yml), at Dylan's call
+        # (2026-12-01): macOS runners were often not given to PR jobs.
+        os: [ubuntu-latest]
         profile: [dev, release]
     steps:
       - uses: actions/checkout@v4

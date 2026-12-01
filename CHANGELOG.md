@@ -107,6 +107,10 @@
 
 ### Changed
 
+- **CI runs the macOS tests for releases only.** Pull requests and pushes to
+  main test on Linux (`ci.yml`). Each `v*` tag runs the macOS tests (dev and
+  release) in `publish.yml`, and crates publish only after they pass.
+
 - **Epoch interruption on every WASM guest call (FIDIUS-T-0210,
   FIDIUS-A-0012 section 4).** A guest that loops without awaiting now
   yields to the host's runtime every 10 ms, so a host timeout around an
