@@ -274,6 +274,12 @@ type SendResult = Result<(http::Response<WasiBody>, IoFuture), HttpError>;
 
 type SendFuture = Box<dyn std::future::Future<Output = SendResult> + Send>;
 
+/// How long the observing path waits for an unfinished request body before
+/// it dispatches anyway (FIDIUS-T-0213): long enough for a WASI 0.3 guest's
+/// event loop to pipe a short or empty body, short enough that a streaming
+/// upload is barely delayed.
+const BODY_SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_millis(50);
+
 fn denied() -> SendFuture {
     Box::new(async { Err(HttpError::HttpRequestDenied) })
 }
@@ -323,13 +329,15 @@ impl WasiHttpHooks for EgressHooks {
         if policy.authorize(&mut parts).is_err() {
             return denied();
         }
-        // The tee primes here, at dispatch, so a body the guest already
-        // finished is replayable.
-        let (teed, capture) = TeeBody::wrap(body);
+        // The tee primes at dispatch, so a body the guest already finished
+        // is replayable; a body not finished yet (a WASI 0.3 guest's body is
+        // piped after dispatch starts) gets at most `BODY_SETTLE_LIMIT` to
+        // finish (FIDIUS-T-0213, Dylan's decision 2026-12-01).
         let policy = Arc::clone(policy);
-        Box::new(dispatch_observed(
-            policy, original, parts, teed, capture, options,
-        ))
+        Box::new(async move {
+            let (teed, capture) = TeeBody::wrap_settled(body, BODY_SETTLE_LIMIT).await;
+            dispatch_observed(policy, original, parts, teed, capture, options).await
+        })
     }
 }
 

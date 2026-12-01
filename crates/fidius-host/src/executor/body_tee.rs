@@ -99,19 +99,74 @@ impl TeeBody {
     /// Wrap `inner`, returning the teed body (boxed back to the
     /// [`WasiBody`] shape dispatch expects) and the capture handle.
     pub(crate) fn wrap(inner: WasiBody) -> (WasiBody, CaptureHandle) {
+        let (mut tee, handle) = Self::new(inner);
+        tee.prime();
+        (tee.boxed_unsync(), handle)
+    }
+
+    /// Like [`Self::wrap`], then wait at most `limit` for a body that is not
+    /// finished yet (FIDIUS-T-0213, Dylan's decision 2026-12-01). A WASI 0.3
+    /// guest's body is piped by the store's event loop after dispatch
+    /// starts, so even a bodiless request is not finished when it is primed;
+    /// a short wait lets it finish and become replayable. A body that is
+    /// finished, overflowed or carries trailers is not waited on. A body
+    /// still streaming after `limit` dispatches as before, not replayable.
+    pub(crate) async fn wrap_settled(
+        inner: WasiBody,
+        limit: std::time::Duration,
+    ) -> (WasiBody, CaptureHandle) {
+        let (mut tee, handle) = Self::new(inner);
+        tee.prime();
+        tee.settle(limit).await;
+        (tee.boxed_unsync(), handle)
+    }
+
+    fn new(inner: WasiBody) -> (Self, CaptureHandle) {
         let capture = Arc::new(Mutex::new(CaptureInner {
             buf: BytesMut::new(),
             state: CaptureState::Incomplete,
         }));
         let handle = CaptureHandle(Arc::clone(&capture));
-        let mut tee = TeeBody {
+        let tee = TeeBody {
             inner,
             capture,
             stash: std::collections::VecDeque::new(),
             ended: false,
         };
-        tee.prime();
-        (tee.boxed_unsync(), handle)
+        (tee, handle)
+    }
+
+    /// Poll the inner body until it ends, it stops being replayable, or
+    /// `limit` passes. Frames go to the stash as in [`Self::prime`].
+    async fn settle(&mut self, limit: std::time::Duration) {
+        let deadline = tokio::time::Instant::now() + limit;
+        while !self.ended && self.capture_state() == CaptureState::Incomplete {
+            let next = std::future::poll_fn(|cx| Pin::new(&mut self.inner).poll_frame(cx));
+            match tokio::time::timeout_at(deadline, next).await {
+                Err(_) => break,
+                Ok(None) => {
+                    self.record_end();
+                    self.ended = true;
+                }
+                Ok(Some(item)) => {
+                    let broke = item.is_err();
+                    if let Ok(frame) = &item {
+                        self.record_frame(frame);
+                    }
+                    self.stash.push_back(item);
+                    if broke {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn capture_state(&self) -> CaptureState {
+        self.capture
+            .lock()
+            .expect("tee capture lock poisoned")
+            .state
     }
 
     /// Drain whatever the inner body can yield *right now* (noop waker, no
@@ -396,5 +451,70 @@ mod tests {
     async fn replay_body_round_trips() {
         let replay = replay_body(Bytes::from_static(b"again"));
         assert_eq!(drain(replay).await, b"again");
+    }
+
+    /// A body that yields `Pending` until `ready_at`, then ends.
+    struct EndsAt {
+        ready_at: tokio::time::Instant,
+        sleep: Option<Pin<Box<tokio::time::Sleep>>>,
+    }
+
+    impl Body for EndsAt {
+        type Data = Bytes;
+        type Error = HttpError;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+            let at = self.ready_at;
+            let sleep = self
+                .sleep
+                .get_or_insert_with(|| Box::pin(tokio::time::sleep_until(at)));
+            match std::future::Future::poll(sleep.as_mut(), cx) {
+                Poll::Ready(()) => Poll::Ready(None),
+                Poll::Pending => Poll::Pending,
+            }
+        }
+    }
+
+    fn ends_in(ms: u64) -> WasiBody {
+        EndsAt {
+            ready_at: tokio::time::Instant::now() + std::time::Duration::from_millis(ms),
+            sleep: None,
+        }
+        .boxed_unsync()
+    }
+
+    #[tokio::test]
+    async fn settle_makes_a_body_that_ends_soon_replayable() {
+        let (_body, capture) =
+            TeeBody::wrap_settled(ends_in(10), std::time::Duration::from_millis(50)).await;
+        assert_eq!(capture.state(), CaptureState::Complete);
+        assert_eq!(capture.replayable(), Some(Bytes::new()));
+    }
+
+    #[tokio::test]
+    async fn settle_gives_up_after_its_limit() {
+        let t = tokio::time::Instant::now();
+        let (body, capture) =
+            TeeBody::wrap_settled(ends_in(300), std::time::Duration::from_millis(50)).await;
+        assert!(t.elapsed() < std::time::Duration::from_millis(200));
+        assert_eq!(capture.state(), CaptureState::Incomplete);
+        assert_eq!(capture.replayable(), None);
+        // The body still ends normally for the wire.
+        assert!(drain(body).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn settle_does_not_wait_for_a_finished_body() {
+        let t = tokio::time::Instant::now();
+        let (_body, capture) = TeeBody::wrap_settled(
+            replay_body(Bytes::from_static(b"done")),
+            std::time::Duration::from_millis(500),
+        )
+        .await;
+        assert!(t.elapsed() < std::time::Duration::from_millis(50));
+        assert_eq!(capture.replayable(), Some(Bytes::from_static(b"done")));
     }
 }

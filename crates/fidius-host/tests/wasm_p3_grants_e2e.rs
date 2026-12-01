@@ -977,21 +977,25 @@ mod response_hook {
         );
     }
 
-    /// Today's rule on a WASI 0.3 GET with no body: its end is not known
-    /// before the response (the guest's body stream and trailers future are
-    /// piped by the store after dispatch), so the policy is told
-    /// `retry_available: false` and the 401 forwards. Never a wrong replay.
-    /// A 0.2 GET retries. Open question for Dylan: note n-2 on FIDIUS-T-0213.
+    /// A WASI 0.3 GET with no body: its body is piped by the store after
+    /// dispatch starts, so the observing path waits up to 50 ms for it to
+    /// finish (FIDIUS-T-0213, Dylan's decision 2026-12-01). It then retries
+    /// like a 0.2 GET: one 401, a fresh credential, the 200.
     #[test]
-    fn bodiless_get_is_not_replayable() {
+    fn bodiless_get_retries_like_wasi_p2() {
         let (url, heads) = scripted_server(AUTH_RETRY);
         let policy = RefreshOn401::new();
         let handle = egress_handle(&["http"], Some(policy.clone())).expect("load");
         let body: String = handle.call_method(egress::METHOD_FETCH, &(url,)).unwrap();
-        assert_eq!(body, "401 nope");
-        let _ = heads.recv().unwrap();
-        assert!(heads.try_recv().is_err(), "exactly one wire request");
-        assert_eq!(*policy.observations.lock().unwrap(), vec![(401, false)]);
+        assert_eq!(body, "200 fresh payload");
+        let _first = heads.recv().unwrap();
+        let second = heads.recv().unwrap();
+        assert!(second.contains("x-cred: fresh"), "second: {second}");
+        assert!(heads.try_recv().is_err(), "exactly two wire requests");
+        assert_eq!(
+            *policy.observations.lock().unwrap(),
+            vec![(401, true), (200, false)]
+        );
     }
 
     /// A WASI 0.3 request body is a stream; a small POST body that the guest

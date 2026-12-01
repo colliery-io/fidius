@@ -55,10 +55,11 @@
     0.2 one. Before, wasmtime's own 0.3 lookup ran unchecked, and a dial by
     name reached the policy as `host: None`.
   - wasi:http 0.3 requests use the same `authorize`, response hook, single
-    retry and guest timeouts as 0.2. A WASI 0.3 request whose body is not
-    finished before the response, which includes a GET with no body, is not
-    replayable: the policy gets `retry_available: false` (open question on
-    FIDIUS-T-0213).
+    retry and guest timeouts as 0.2. A WASI 0.3 guest's body is piped after
+    dispatch starts, so with a policy that observes responses, fidius waits
+    up to 50 ms for an unfinished body before dispatch: a GET with no body
+    then retries like a 0.2 GET. A body still streaming after 50 ms is sent
+    as before and is not replayable (`retry_available: false`).
   - `EgressPolicy` is unchanged.
 
 - **`PluginHandle::call_method_async` works on every backend (FIDIUS-T-0215,
