@@ -74,6 +74,7 @@ export default defineConfig({
 						{ label: 'Interface Evolution', slug: 'explanation/interface-evolution' },
 						{ label: 'Buffer Strategies', slug: 'explanation/buffer-strategies' },
 						{ label: 'Streaming (server, client, bidirectional)', slug: 'explanation/streaming' },
+						{ label: 'Async Calls (cancel, time limits)', slug: 'explanation/async-calls' },
 						{ label: 'Host Functions (plugin → host callbacks)', slug: 'explanation/host-functions' },
 						{ label: 'Configured Instances', slug: 'explanation/configured-instances' },
 						{ label: 'Wire Format', slug: 'explanation/wire-format' },

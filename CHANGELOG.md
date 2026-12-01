@@ -6,6 +6,21 @@
 
 ### Added
 
+- **Async calls across the plugin boundary (FIDIUS-A-0012, COLLIERY-I-0695).**
+  A host calls a plugin method with `PluginHandle::call_method_async` and
+  awaits the future on its own tokio runtime. Dropping the future is the
+  cancel; the time limit is the host's (`tokio::time::timeout`). Native
+  plugins get async entry points; WASM guests built for `wasm32-wasip3` (Rust
+  1.100 or later) get WASI 0.3 async exports. The sync `call_method` does not
+  change. `ABI_VERSION` stays 500, and interface hashes do not change, so
+  every 0.5.x plugin and every WASI 0.2 component loads unchanged. The
+  entries below give the parts. New docs page `explanation/async-calls.md`
+  (what each backend does, cancel, time limits, limits), and a new example,
+  `examples/examples/09_async_calls.rs`, which builds one async plugin as a
+  native library and as a WASI 0.3 component and calls both:
+  `cargo +1.100.0 run -p fidius-examples --features wasi-p3 --example 09_async_calls`
+  (FIDIUS-T-0217). The ABI reference covers the new descriptor fields,
+  `STATUS_CANCELLED` and `fidius_set_async_workers`.
 - **Async calls to native plugins (FIDIUS-A-0012, FIDIUS-T-0208).** With the
   new `async` feature of `fidius-host`:
   - `PluginHandle::call_method_async` and
@@ -25,8 +40,10 @@
     fallback.
 - **fidius-host loads WASI 0.3 components and calls their async exports
   (FIDIUS-T-0212, FIDIUS-A-0012).** Behind the new `wasi-p3` feature of
-  `fidius-host`, off by default. **Not for use yet.** The capability grants
-  cover the WASI 0.3 interfaces from FIDIUS-T-0213 (next entry).
+  `fidius-host`, off by default. The capability grants cover the WASI 0.3
+  interfaces (FIDIUS-T-0213, next entry). Wasmtime 51 marks its `p3` modules,
+  which this feature uses, experimental and not semver-stable. The `wasi-p3`
+  feature of the `fidius` facade turns this one on when `host` is on too.
   - One engine and one linker serve both: WASI 0.3 is linked beside 0.2, so
     every WASI 0.2 component loads and runs as before. wasi:http 0.3 is
     linked only under the same two keys as 0.2 (the `http` capability and an
@@ -162,7 +179,8 @@
   fails with a clear error. Sync-only interfaces build for `wasm32-wasip2`
   exactly as before. Interface hashes do not change. The host-side async call
   is FIDIUS-T-0212 (FIDIUS-A-0012, FIDIUS-T-0211).
-  The `fidius` facade and `fidius-core` pass the `wasi-p3` feature through.
+  The `fidius` facade and `fidius-core` pass the guest `wasi-p3` feature
+  through.
 
 - **A native plugin library is unloaded safely after its async runtime
   started (FIDIUS-T-0220).**

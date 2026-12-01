@@ -47,6 +47,28 @@ let src = host.load_wasm_configured("rest-source", &Source_WASM_DESCRIPTOR, &cfg
 ```
 `examples/02_configure`.
 
+## Call a method asynchronously, with a time limit
+
+Enable the `async` feature beside `host` (or `streaming`). Then
+`call_method_async` gives a `Send + 'static` future that the host awaits on
+its own tokio runtime. Fidius has no timeout. Wrap the future in
+`tokio::time::timeout`: when the time is up, the future is dropped, and the
+drop cancels the call where the backend can.
+
+```rust
+let call = handle.call_method_async::<_, Out>(METHOD_GREET, &(input,));
+let out = tokio::time::timeout(Duration::from_secs(5), call).await;
+// Err(Elapsed): the time limit stopped the call.
+```
+
+A native `async fn` stops at its next await point. A WASM call drops its
+store, so a configured WASM instance loses its in-memory state. A sync method
+and a Python method run on a blocking thread, with no cancel. To set the worker
+count of a native plugin's runtime, call `.async_workers(n)` on the builder.
+To load WASI 0.3 components, add `fidius-host` with its `wasi-p3` feature.
+See [Async Calls](../../explanation/async-calls/) and
+`examples/09_async_calls`.
+
 ## Brokered egress (WASM): HTTP and raw TCP
 
 A sandboxed connector gets outbound reach only with the two-key gate — the package

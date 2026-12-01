@@ -12,7 +12,7 @@ repository = "https://github.com/colliery-io/fidius"
 async = ["fidius-core/async", "fidius-host?/async"]
 # WASI 0.3 guests: `async fn` builds as a component-model async export for
 # `wasm32-wasip3`, and `fidius::http::p3` is the async HTTP client (FIDIUS-T-0211).
-wasi-p3 = ["fidius-core/wasi-p3", "fidius-macro/wasi-p3"]
+wasi-p3 = ["fidius-core/wasi-p3", "fidius-macro/wasi-p3", "fidius-host?/wasi-p3"]
 # Opt-in host-side API surface. Enables re-export of fidius-host loader,
 # handle, and error types. Interface crates that want a generated typed
 # Client (for host consumers) should declare this feature.

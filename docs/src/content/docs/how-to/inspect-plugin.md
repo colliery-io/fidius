@@ -88,5 +88,5 @@ For details on how the inspect command loads and validates the registry, see the
   plugin crates
 - [How to ship multiple plugins per dylib](../multiple-plugins-per-dylib/) --
   inspect shows all plugins in one dylib
-- [How to add async methods](../async-methods/) -- async does not affect
-  inspect output; the FFI layer is always synchronous
+- [How to add async methods](../async-methods/) -- async does not change the
+  interface hash or the inspect output

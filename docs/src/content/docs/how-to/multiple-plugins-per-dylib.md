@@ -129,7 +129,8 @@ inspect output.
 - The `plugin_count` field in the registry reflects the total number of
   `#[plugin_impl]` blocks, regardless of how many interfaces are involved.
 - If the `async` feature is enabled, all plugins in the dylib share a single
-  tokio runtime (see [How to add async methods](../async-methods/)).
+  tokio runtime, with one worker count for the dylib (see
+  [How to add async methods](../async-methods/)).
 
 ## See also
 

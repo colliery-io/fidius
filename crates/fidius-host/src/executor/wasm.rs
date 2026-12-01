@@ -806,7 +806,7 @@ fn is_blocked_ip(ip: &IpAddr) -> bool {
 /// registers (FIDIUS-A-0005). WASI 0.2 is forward-compatible, so the host is the
 /// **ceiling**: it satisfies any guest on the same `0.2` line up to this patch
 /// (`guest_patch <= host_patch`, enforced by [`wasi_http_incompatibility`]).
-/// wasmtime-wasi-http 46 registers `wasi:http@0.2.12`, which covers both the
+/// wasmtime-wasi-http 51 registers `wasi:http@0.2.12`, which covers both the
 /// `fidius-guest` vendored pin (0.2.6) and the higher versions a newer stable
 /// `wasm32-wasip2` toolchain emits (e.g. 0.2.9 on CI). Bump this to the value
 /// wasmtime-wasi-http provides whenever wasmtime is upgraded.
