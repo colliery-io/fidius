@@ -18,7 +18,8 @@
 //! Builds the `macro-async-fetcher` fixture for `wasm32-wasip3` and runs it on a
 //! small wasmtime 51 host (WASI 0.3 and wasi:http 0.3 linkers, concurrent calls),
 //! as the spike FIDIUS-T-0205 did. fidius-host's own async call path is
-//! FIDIUS-T-0212; this test proves the guest side only:
+//! FIDIUS-T-0212, tested in `wasm_p3_e2e.rs`; this test proves the guest side
+//! only:
 //!
 //! - the async methods are `async func` exports, the sync method is a `func`;
 //! - an async method awaits a wasi:http 0.3 request through

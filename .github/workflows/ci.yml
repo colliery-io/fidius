@@ -36,7 +36,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macOS runs only for releases (publish.yml), at Dylan's call
+        # (2026-12-01): macOS runners were often not given to PR jobs.
+        os: [ubuntu-latest]
         profile: [dev, release]
     steps:
       - uses: actions/checkout@v4
@@ -111,8 +113,15 @@ jobs:
           (cd tests/wasm-fixtures/records-greeter && cargo build --target wasm32-wasip2 --release)
           # WASI 0.3 fixture (FIDIUS-T-0211): `async fn` as async exports.
           (cd tests/wasm-fixtures/macro-async-fetcher && cargo build --target wasm32-wasip3 --release)
+          # WASI 0.3 host-function fixture (FIDIUS-T-0212).
+          (cd tests/wasm-fixtures/macro-async-hostcall && cargo build --target wasm32-wasip3 --release)
       - name: Run wasm-backend tests
         run: cargo test -p fidius-host --features wasm
+      # The same suite with WASI 0.3 linked beside 0.2 (FIDIUS-T-0212): every
+      # WASI 0.2 fixture must run unchanged, and `wasm_p3_e2e` runs its
+      # WASI 0.3 tests.
+      - name: Run wasm-backend tests with wasi-p3
+        run: cargo test -p fidius-host --features wasm,wasi-p3
       # A short soak run with the WASM plugin too (FIDIUS-T-0218). The test job
       # above runs it with native plugins only.
       - name: Short soak run (native + WASM)

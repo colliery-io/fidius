@@ -10,8 +10,32 @@ env:
   CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO }}
 
 jobs:
+  # The macOS tests run here only, for each release tag; PR and main CI run
+  # on Linux (ci.yml). A release publishes only after they pass.
+  test-macos:
+    name: Test (macos-latest, ${{ matrix.profile }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [dev, release]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ matrix.profile }}
+      - name: Run tests
+        run: |
+          if [ "${{ matrix.profile }}" = "release" ]; then
+            cargo test --workspace --release
+          else
+            cargo test --workspace
+          fi
+
   publish:
     name: Publish
+    needs: test-macos
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

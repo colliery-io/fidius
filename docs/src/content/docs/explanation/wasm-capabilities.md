@@ -542,6 +542,26 @@ socket). *Unify the contract, not the capabilities.*
 > this is a layer to clear in the driver, independent of the egress mechanism
 > above.
 
+## Guest CPU: epoch interruption, no fidius timeout
+
+Every guest call runs with wasmtime's epoch interruption on
+(FIDIUS-A-0012 section 4). One ticker thread per process advances the epoch
+every 10 ms, and at each tick a running guest yields to the host's async
+runtime. So a guest that loops without awaiting does not hold a runtime
+thread: wrap the async call in your own timeout, and when the timeout drops
+the call, the thread is free.
+
+```rust
+let out = tokio::time::timeout(
+    Duration::from_secs(5),
+    executor.call_async(method, args),
+).await;
+```
+
+Fidius has no timeout of its own: the time limit is the host's. The sync
+`call` blocks on the same async call, so a sync call to a guest that loops
+for ever does not return.
+
 ## How a deployer reasons about it
 
 Because the package is **signed** (see [Signing Plugins](../../tutorials/signing-plugins/))

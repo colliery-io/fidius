@@ -129,15 +129,17 @@ mod tests {
             return;
         }
         let before = super::fds().unwrap();
-        let files: Vec<_> = (0..10)
+        let files: Vec<_> = (0..20)
             .map(|_| std::fs::File::open(env!("CARGO_MANIFEST_PATH")).unwrap())
             .collect();
         let during = super::fds().unwrap();
         drop(files);
-        // Other tests run in parallel and open files too: check the floor only.
+        // Other tests of this binary open and close files at the same time,
+        // so the count can move by a few either way: allow 5. (It failed once
+        // in CI with no tolerance: 7 -> 16 for 10 files.)
         assert!(
-            during >= before + 10,
-            "before {before}, with 10 more files {during}"
+            during >= before + 15,
+            "before {before}, with 20 more files {during}"
         );
     }
 }

@@ -36,6 +36,12 @@ pub enum Kind {
     NativeAsyncBlockOn,
     NativeHostFunction,
     NativeLoadUnload,
+    /// `call_method_async` over a native async entry point (FIDIUS-T-0208).
+    NativeAsyncCall,
+    /// The same, cancelled by a timeout before it ends.
+    NativeAsyncCancelled,
+    /// `call_method_async` on a sync method: the blocking fallback.
+    NativeAsyncFallback,
     #[cfg(feature = "wasm")]
     WasmEcho,
     #[cfg(feature = "wasm")]
@@ -59,6 +65,9 @@ pub const KINDS: &[(Kind, u32)] = &[
     (Kind::NativeAsyncBlockOn, 5),
     (Kind::NativeHostFunction, 10),
     (Kind::NativeLoadUnload, 2),
+    (Kind::NativeAsyncCall, 10),
+    (Kind::NativeAsyncCancelled, 5),
+    (Kind::NativeAsyncFallback, 5),
     #[cfg(feature = "wasm")]
     (Kind::WasmEcho, 20),
     #[cfg(feature = "wasm")]
@@ -91,6 +100,9 @@ impl Kind {
             Kind::NativeAsyncBlockOn => "native_async_block_on",
             Kind::NativeHostFunction => "native_host_function",
             Kind::NativeLoadUnload => "native_load_unload",
+            Kind::NativeAsyncCall => "native_async_call",
+            Kind::NativeAsyncCancelled => "native_async_cancelled",
+            Kind::NativeAsyncFallback => "native_async_fallback",
             #[cfg(feature = "wasm")]
             Kind::WasmEcho => "wasm_echo",
             #[cfg(feature = "wasm")]
@@ -156,6 +168,32 @@ impl Kind {
                 .await
                 .map_err(|e| format!("join: {e}"))?;
                 expect_value(r, "reload".to_string())
+            }
+            Kind::NativeAsyncCall => {
+                let ms = rng.below(5) + 1;
+                let r = p
+                    .native_slow
+                    .call_method_async::<_, u64>(SLOW_NAP, &(ms,))
+                    .await;
+                expect_value(r, ms)
+            }
+            Kind::NativeAsyncCancelled => {
+                // A 50 ms nap with a 1 ms limit: the drop cancels it.
+                let call = p
+                    .native_slow
+                    .call_method_async::<_, u64>(SLOW_NAP, &(50u64,));
+                match tokio::time::timeout(std::time::Duration::from_millis(1), call).await {
+                    Err(_) => Ok(Outcome::Ok),
+                    Ok(r) => expect_value(r, 50),
+                }
+            }
+            Kind::NativeAsyncFallback => {
+                let s = format!("f{}", rng.below(1000));
+                let r = p
+                    .native
+                    .call_method_async::<_, String>(METHOD_ECHO, &(s.clone(),))
+                    .await;
+                expect_value(r, s)
             }
             #[cfg(feature = "wasm")]
             Kind::WasmEcho => echo(&p.wasm, rng).await,

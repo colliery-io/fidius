@@ -15,7 +15,7 @@ wasm = ["fidius-host/wasm"]
 
 [dependencies]
 fidius-core = { path = "../fidius-core" }
-fidius-host = { path = "../fidius-host", features = ["streaming"] }
+fidius-host = { path = "../fidius-host", features = ["streaming", "async"] }
 fidius-macro = { path = "../fidius-macro" }
 fidius-test = { path = "../fidius-test" }
 test-plugin-hostcall = { path = "../../tests/test-plugin-hostcall", features = ["host"] }
