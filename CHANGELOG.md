@@ -46,6 +46,18 @@
   kind does not allow. The nightly workflow runs it for 30 minutes
   (report-only); a short run is a test in CI. See
   `docs/src/content/docs/how-to/soak-test.md` (FIDIUS-T-0218).
+- **`async fn` in a WASM guest builds as a WASI 0.3 async export.** With the
+  new `wasi-p3` feature of `fidius-macro` and `fidius-guest` (off by default),
+  an `async fn` in `#[plugin_impl]` builds for target `wasm32-wasip3` as a
+  component-model async export: the WIT marks it `async func`. Sync methods in
+  the same interface stay plain `func` exports. `fidius_guest::http::p3`
+  (`get`, `post`, `send`) is an async wasi:http 0.3 client for those methods.
+  WASI 0.3 is pinned at 0.3.0 (`wasip3 = "=0.9.0"`), what wasmtime 51
+  provides. The guest crate needs `wit-bindgen = "0.62"`. Without the feature,
+  or on another wasm target, a wasm build of an interface with an `async fn`
+  fails with a clear error. Sync-only interfaces build for `wasm32-wasip2`
+  exactly as before. Interface hashes do not change. The host-side async call
+  is FIDIUS-T-0212 (FIDIUS-A-0012, FIDIUS-T-0211).
 
 ### Changed
 

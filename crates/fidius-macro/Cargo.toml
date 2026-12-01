@@ -9,6 +9,14 @@ repository = "https://github.com/colliery-io/fidius"
 [lib]
 proc-macro = true
 
+[features]
+# WASI 0.3 for WASM guests (FIDIUS-T-0211, FIDIUS-A-0012 section 3). With it, an
+# `async fn` in `#[plugin_impl]` builds for `wasm32-wasip3` as a component-model
+# async export (`async func`). Off by default: without it, a wasm build of an
+# interface with an `async fn` fails with a clear error. Sync-only interfaces
+# build the same either way.
+wasi-p3 = []
+
 [dependencies]
 syn = { workspace = true }
 quote = { workspace = true }

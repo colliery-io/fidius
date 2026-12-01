@@ -1,0 +1,30 @@
+# Standalone — kept out of the parent fidius workspace. WASI 0.3 author crate
+# (FIDIUS-T-0211): a fidius connector with `async fn` methods, built for
+# `wasm32-wasip3` as component-model async exports. Its async `fetch` awaits an
+# outbound request through `fidius_guest::http::p3`. The trait sits in
+# `src/interface.rs`, which `fidius-macro/tests/async_trait_native.rs` builds
+# natively unchanged.
+[workspace]
+
+[package]
+name = "macro-async-fetcher"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+host = []
+
+[dependencies]
+fidius-guest = { path = "../../../crates/fidius-guest", features = ["wasi-p3"] }
+fidius-macro = { path = "../../../crates/fidius-macro", features = ["wasi-p3"] }
+# Async exports need wit-bindgen 0.62 (the version the wasip3 crate uses).
+wit-bindgen = "0.62"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

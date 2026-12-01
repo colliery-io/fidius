@@ -198,6 +198,7 @@ fn assemble(acc: Collected) -> Result<Generated, String> {
             params,
             ret,
             stream_item,
+            is_async: f.sig.asyncness.is_some(),
         });
     }
 
@@ -594,6 +595,21 @@ mod tests {
         assert!(g.user_types.is_empty());
         assert!(g.conversions.is_empty());
         assert!(g.wit.contains("greet: func(name: string) -> string;"));
+    }
+
+    #[test]
+    fn async_method_renders_async_func() {
+        // FIDIUS-T-0211: `async fn` in the trait is an `async func` in the WIT.
+        let src = r#"
+            #[plugin_interface(version = 1)]
+            pub trait Fetcher {
+                async fn fetch(&self, url: String) -> String;
+                fn name(&self) -> String;
+            }
+        "#;
+        let g = generate(src).unwrap();
+        assert!(g.wit.contains("fetch: async func(url: string) -> string;"));
+        assert!(g.wit.contains("name: func() -> string;"));
     }
 
     #[test]
