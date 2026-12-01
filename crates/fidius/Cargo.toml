@@ -7,7 +7,9 @@ license = "Apache-2.0"
 repository = "https://github.com/colliery-io/fidius"
 
 [features]
-async = ["fidius-core/async"]
+# Async plugin methods; with `host` too, also `PluginHandle::call_method_async`
+# and the `<method>_async` forms of a generated typed client (FIDIUS-T-0215).
+async = ["fidius-core/async", "fidius-host?/async"]
 # WASI 0.3 guests: `async fn` builds as a component-model async export for
 # `wasm32-wasip3`, and `fidius::http::p3` is the async HTTP client (FIDIUS-T-0211).
 wasi-p3 = ["fidius-core/wasi-p3", "fidius-macro/wasi-p3"]

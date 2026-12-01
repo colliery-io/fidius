@@ -1,0 +1,30 @@
+# Standalone — kept out of the parent fidius workspace. WASI 0.3 fixture for
+# FIDIUS-T-0215: the contract of FIDIUS-A-0012 section 7 (`execute` and
+# `poll`), built for `wasm32-wasip3` from the same trait source as the native
+# fixture `tests/test-plugin-contract`.
+[workspace]
+
+[package]
+name = "macro-async-contract"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+host = []
+
+[dependencies]
+fidius-guest = { path = "../../../crates/fidius-guest", features = ["wasi-p3"] }
+fidius-macro = { path = "../../../crates/fidius-macro", features = ["wasi-p3"] }
+# Async exports need wit-bindgen 0.62 (the version the wasip3 crate uses).
+wit-bindgen = "0.62"
+# The WASI 0.3 clock. The same pin as fidius-guest.
+wasip3 = "=0.9.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

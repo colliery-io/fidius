@@ -26,6 +26,7 @@
 //!    descriptor passed by the host. Mismatch = clean load error.
 //! 5. Look up each method by name (in the descriptor's order) so vtable
 //!    indices resolve to Python callables at call time.
+//! 6. Refuse a method declared `async def` (FIDIUS-A-0012 section 6).
 //!
 //! What we don't do here: subprocess spawning, venv creation, or cancellation.
 //! All Python work happens in the host's embedded interpreter (T-0085).
@@ -78,6 +79,18 @@ pub enum PythonLoadError {
         interface: &'static str,
         method: &'static str,
         message: String,
+    },
+
+    /// A method is declared `async def` (FIDIUS-A-0012 section 6): Python
+    /// methods stay sync, so the plugin is refused at load.
+    #[error(
+        "method '{method}' on trait '{interface}' is declared `async def`; Python plugin \
+         methods must be sync (`def`). A host calls them with `call_method_async` \
+         on a blocking thread"
+    )]
+    AsyncMethod {
+        interface: &'static str,
+        method: &'static str,
     },
 }
 
@@ -279,17 +292,39 @@ fn resolve_methods(
 
     let mut callables = Vec::with_capacity(descriptor.methods.len());
     for method in descriptor.methods {
-        let callable = obj
-            .getattr(method.name)
-            .map_err(|e| PythonLoadError::MethodNotRegistered {
+        let callable =
+            obj.getattr(method.name)
+                .map_err(|e| PythonLoadError::MethodNotRegistered {
+                    interface: descriptor.interface_name,
+                    method: method.name,
+                    message: format!("module '{module_name}': {e}"),
+                })?;
+        if is_declared_async(&callable).map_err(|e| PythonLoadError::ImportFailed {
+            module: module_name.clone(),
+            message: format!("cannot inspect method '{}': {e}", method.name),
+        })? {
+            return Err(PythonLoadError::AsyncMethod {
                 interface: descriptor.interface_name,
                 method: method.name,
-                message: format!("module '{module_name}': {e}"),
-            })?
-            .unbind();
-        callables.push(callable);
+            });
+        }
+        callables.push(callable.unbind());
     }
     Ok(callables)
+}
+
+/// Whether `callable` is declared `async def` (a coroutine function or an
+/// async generator function), by its declaration: `inspect` reads the code
+/// flags, and the function is not called. A sync `def` that happens to
+/// return an awaitable is not refused.
+fn is_declared_async(callable: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let inspect = callable.py().import("inspect")?;
+    for check in ["iscoroutinefunction", "isasyncgenfunction"] {
+        if inspect.getattr(check)?.call1((callable,))?.is_truthy()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn import_failure(what: &str, err: PyErr) -> PythonLoadError {

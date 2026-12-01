@@ -170,6 +170,24 @@ pub use fidius_host::{
 #[cfg(feature = "host")]
 pub use fidius_host::host_import;
 
+/// Expands its input when the facade has both `host` and `async`: the
+/// `<method>_async` forms of a generated typed client (FIDIUS-T-0215). Not a
+/// public API.
+#[doc(hidden)]
+#[cfg(all(feature = "host", feature = "async"))]
+#[macro_export]
+macro_rules! __fidius_if_host_async {
+    ($($item:tt)*) => { $($item)* };
+}
+
+/// Without `host` and `async`, a generated typed client has no async forms.
+#[doc(hidden)]
+#[cfg(not(all(feature = "host", feature = "async")))]
+#[macro_export]
+macro_rules! __fidius_if_host_async {
+    ($($item:tt)*) => {};
+}
+
 // Server-streaming host handle (FIDIUS-I-0026). The generated Client's streaming
 // methods return this; consumers pull items with `.next().await`.
 #[cfg(feature = "streaming")]

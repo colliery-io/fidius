@@ -105,6 +105,9 @@ pub struct Report {
     pub violations: Vec<String>,
     pub violation_count: u64,
     pub not_covered: Vec<&'static str>,
+    /// How many times the configured WASM instance was built again after a
+    /// cancelled call (FIDIUS-T-0214). 0 without the `wasm` feature.
+    pub wasm_rebuilds: u64,
     pub passed: bool,
 }
 
@@ -175,7 +178,27 @@ async fn run_async(cfg: &Config, plugins: Arc<Plugins>) -> Report {
     // The last sample is taken after each call in flight has ended.
     samples.push(resources::sample(start.elapsed().as_secs_f64()));
 
-    report(cfg, &shared, samples, start.elapsed())
+    // Every call has ended: no per-call WASM store may be left, and the
+    // configured instance holds at most its own (FIDIUS-T-0214).
+    #[cfg(feature = "wasm")]
+    let wasm_rebuilds = {
+        let (spin, configured) = (
+            plugins.wasm_spin.live_stores(),
+            plugins.wasm_configured.live_stores(),
+        );
+        if spin != 0 || configured > 1 {
+            shared.first_violations.lock().unwrap().push(format!(
+                "wasm stores left alive after the run: {spin} per-call, {configured} configured"
+            ));
+        }
+        plugins.wasm_configured.configured_rebuilds()
+    };
+    #[cfg(not(feature = "wasm"))]
+    let wasm_rebuilds = 0;
+
+    let mut report = report(cfg, &shared, samples, start.elapsed());
+    report.wasm_rebuilds = wasm_rebuilds;
+    report
 }
 
 fn record(shared: &Shared, kind: Kind, r: Result<Outcome, String>, took: Duration) {
@@ -272,7 +295,10 @@ fn report(cfg: &Config, shared: &Shared, samples: Vec<Sample>, took: Duration) -
         })
         .collect();
 
-    let violation_count: u64 = kinds.iter().map(|k| k.violations).sum();
+    let kept = shared.first_violations.lock().unwrap().clone();
+    // Violations outside a kind (a store left alive) count too.
+    let violation_count: u64 = kinds.iter().map(|k| k.violations).sum::<u64>()
+        + kept.iter().filter(|v| v.starts_with("wasm stores")).count() as u64;
     let passed = violation_count == 0 && growth.iter().all(|g| g.passed);
     Report {
         seed: cfg.seed,
@@ -283,14 +309,17 @@ fn report(cfg: &Config, shared: &Shared, samples: Vec<Sample>, took: Duration) -
             "native",
             #[cfg(feature = "wasm")]
             "wasm",
+            #[cfg(feature = "wasi-p3")]
+            "wasi-p3",
         ],
         calls: kinds.iter().map(|k| k.calls).sum(),
         kinds,
         growth,
         samples,
-        violations: shared.first_violations.lock().unwrap().clone(),
+        violations: kept,
         violation_count,
         not_covered: NOT_COVERED.to_vec(),
+        wasm_rebuilds: 0,
         passed,
     }
 }
@@ -357,6 +386,13 @@ impl Report {
             for v in &self.violations {
                 let _ = writeln!(s, "  {v}");
             }
+        }
+        if self.features.contains(&"wasm") {
+            let _ = writeln!(
+                s,
+                "\nconfigured WASM instance built again after a cancel: {} times",
+                self.wasm_rebuilds
+            );
         }
         let _ = writeln!(s, "\nnot covered: {}", self.not_covered.join("; "));
         s

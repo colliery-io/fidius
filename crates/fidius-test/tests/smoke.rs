@@ -119,6 +119,36 @@ fn client_in_process_calls_plugin_without_dylib_load() {
     assert_eq!(out.result, 10);
 }
 
+/// The generated typed client has an async form of each method
+/// (FIDIUS-T-0215): `<method>_async`, through `call_method_async`. The
+/// fixture's methods are sync, so the calls use the blocking fallback.
+#[test]
+fn client_has_an_async_form_of_each_method() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let client = CalculatorClient::in_process("BasicCalculator").expect("in_process lookup");
+    rt.block_on(async {
+        let call = client.add_async(&AddInput { a: 3, b: 7 });
+        // The future is `Send + 'static`: a host can spawn it.
+        let out = tokio::spawn(call).await.unwrap().expect("add_async");
+        assert_eq!(out.result, 10);
+        assert_eq!(client.add_direct_async(&2, &3).await.unwrap(), 5);
+        assert_eq!(
+            client.version_async().await.unwrap(),
+            client.version().unwrap()
+        );
+        // An optional method keeps its capability check.
+        let sync = client.multiply(&test_plugin_smoke::MulInput { a: 2, b: 4 });
+        let via_async = client
+            .multiply_async(&test_plugin_smoke::MulInput { a: 2, b: 4 })
+            .await;
+        assert_eq!(format!("{sync:?}"), format!("{via_async:?}"));
+    });
+}
+
 #[test]
 fn client_in_process_returns_not_found_for_missing_plugin() {
     let result = CalculatorClient::in_process("DoesNotExist");

@@ -562,6 +562,29 @@ Fidius has no timeout of its own: the time limit is the host's. The sync
 `call` blocks on the same async call, so a sync call to a guest that loops
 for ever does not return.
 
+## Cancel: a dropped call drops its store
+
+Wasmtime cannot cancel one guest task; it can only drop the store the task
+runs in. So in fidius, dropping the future of an async call drops its store
+(FIDIUS-A-0012 section 4). The guest call ends, and what it held is released:
+its sockets and HTTP requests close, and its resources and host-function
+access go with the store.
+
+- **Unary call (no config):** each call has its own store, so a drop ends
+  that call only. Other calls in flight go on.
+- **Configured instance:** the instance has one store, so it runs **one call
+  at a time**; a second call waits until the first ends or is dropped. A
+  dropped call drops the instance's store. The next call builds the instance
+  again from its saved config (a fresh store, fresh WASI context, fresh
+  hostname pins; the same grants and egress policy). **In-memory state is
+  lost**: a plugin that needs state passes it in and out through its calls
+  (a trigger's cursor goes in and out through `poll`). If that build fails,
+  the call gives a `CallError::Backend`, and the next call tries again. For
+  calls at the same time, hold several configured instances.
+
+The config of a configured instance stays in host memory for the rebuild,
+as before; fidius does not log it.
+
 ## How a deployer reasons about it
 
 Because the package is **signed** (see [Signing Plugins](../../tutorials/signing-plugins/))
