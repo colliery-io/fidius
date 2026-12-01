@@ -49,6 +49,9 @@ use crate::types::PluginInfo;
 /// The execution backend behind a [`PluginHandle`].
 ///
 /// One variant per runtime. The WASM variant lands in Phase 2.
+// One `Backend` per handle, so the size difference between variants (a
+// shared cdylib executor against an inline WASM one) costs nothing.
+#[allow(clippy::large_enum_variant)]
 enum Backend {
     Cdylib(Arc<CdylibExecutor>),
     /// `.py` package via `fidius-python`'s embedded interpreter. Only present
