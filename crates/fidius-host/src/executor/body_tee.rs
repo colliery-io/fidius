@@ -98,6 +98,8 @@ pub(crate) struct TeeBody {
 impl TeeBody {
     /// Wrap `inner`, returning the teed body (boxed back to the
     /// [`WasiBody`] shape dispatch expects) and the capture handle.
+    /// Dispatch uses [`Self::wrap_settled`]; this sync form is for tests.
+    #[cfg(test)]
     pub(crate) fn wrap(inner: WasiBody) -> (WasiBody, CaptureHandle) {
         let (mut tee, handle) = Self::new(inner);
         tee.prime();
