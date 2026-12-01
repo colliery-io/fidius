@@ -6,6 +6,12 @@ description = "Guest-side, wasm-buildable shared types for the Fidius plugin fra
 license = "Apache-2.0"
 repository = "https://github.com/colliery-io/fidius"
 
+[features]
+# WASI 0.3 for WASM guests (FIDIUS-T-0211, FIDIUS-A-0012 section 3): the async
+# client `http::p3` for `async fn` methods built for `wasm32-wasip3`. Off by
+# default; enable it together with fidius-macro's `wasi-p3`.
+wasi-p3 = ["dep:wasip3"]
+
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -20,3 +26,8 @@ proptest = "1"
 # Native (host) builds never pull this — the `http` module is cfg(wasm).
 [target.'cfg(target_family = "wasm")'.dependencies]
 wit-bindgen = "0.44"
+# The one WASI 0.3 pin for all guests (FIDIUS-T-0211): wasip3 0.9.0 is WASI
+# 0.3.0, the version wasmtime 51 (fidius-host) provides. Newer wasip3 releases
+# target 0.3.2. A published ABI, as FIDIUS-A-0005 says for 0.2: move it only on
+# purpose, with `tests/wasi_http_pin.rs`.
+wasip3 = { version = "=0.9.0", optional = true }

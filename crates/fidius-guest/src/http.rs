@@ -45,6 +45,11 @@ mod bindings {
     });
 }
 
+/// The async client for WASI 0.3 guests (FIDIUS-T-0211). Needs the `wasi-p3`
+/// feature; used from an `async fn` plugin method built for `wasm32-wasip3`.
+#[cfg(feature = "wasi-p3")]
+pub mod p3;
+
 use bindings::wasi::http::outgoing_handler;
 use bindings::wasi::http::types::{
     Fields, Method, OutgoingBody, OutgoingRequest, RequestOptions, Scheme,
@@ -140,7 +145,7 @@ pub struct HttpError {
 }
 
 impl HttpError {
-    fn new(msg: impl Into<String>) -> Self {
+    pub(crate) fn new(msg: impl Into<String>) -> Self {
         Self {
             message: msg.into(),
         }

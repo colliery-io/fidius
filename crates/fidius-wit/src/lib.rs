@@ -160,6 +160,10 @@ pub struct WitMethod {
     /// and the func returns that resource (`-> <name>-stream`). `None` for a
     /// normal func.
     pub stream_item: Option<String>,
+    /// `true` for an `async fn` (FIDIUS-T-0211, FIDIUS-A-0012 section 3): the
+    /// func renders as `name: async func(...)`, a component-model async export
+    /// (WASI 0.3). `false` renders exactly as before.
+    pub is_async: bool,
 }
 
 /// If `ty` is `fidius::Stream<T>` (final path segment `Stream`, exactly one type
@@ -419,16 +423,18 @@ pub fn render_wit_full(iface_kebab: &str, type_defs: &[String], methods: &[WitMe
         // Func name is a bare identifier (escape); the `<name>-stream` resource
         // reference is compound and cannot collide.
         let fname = wit_ident(&m.name);
+        // An `async fn` is a component-model async export (FIDIUS-T-0211).
+        let func = if m.is_async { "async func" } else { "func" };
         if m.stream_item.is_some() {
             // Streaming: the func returns the owned stream resource.
             s.push_str(&format!(
-                "    {fname}: func({params}) -> {}-stream;\n",
+                "    {fname}: {func}({params}) -> {}-stream;\n",
                 m.name
             ));
         } else {
             match &m.ret {
-                Some(r) => s.push_str(&format!("    {fname}: func({params}) -> {r};\n")),
-                None => s.push_str(&format!("    {fname}: func({params});\n")),
+                Some(r) => s.push_str(&format!("    {fname}: {func}({params}) -> {r};\n")),
+                None => s.push_str(&format!("    {fname}: {func}({params});\n")),
             }
         }
     }
@@ -632,6 +638,7 @@ mod tests {
             params: vec![("a".into(), "point".into()), ("b".into(), "point".into())],
             ret: Some("point".into()),
             stream_item: None,
+            is_async: false,
         }];
         let doc = render_wit_full("geo", &recs, &methods);
         assert!(doc.contains("package fidius:geo@0.1.0;"));
@@ -653,6 +660,7 @@ mod tests {
             params: vec![("count".into(), "u32".into())],
             ret: None,
             stream_item: Some("u64".into()),
+            is_async: false,
         }];
         let doc = render_wit("ticker", &methods);
         // Resource declared, with the poll method...
@@ -662,6 +670,42 @@ mod tests {
         assert!(doc.contains("tick: func(count: u32) -> tick-stream;"));
         // Resource precedes the func that returns it.
         assert!(doc.find("resource tick-stream").unwrap() < doc.find("tick: func").unwrap());
+    }
+
+    #[test]
+    fn async_method_renders_async_func_and_sync_is_unchanged() {
+        // FIDIUS-T-0211: an `async fn` is an `async func` export; a sync method
+        // in the same interface renders exactly as before.
+        let methods = vec![
+            WitMethod {
+                name: "fetch".into(),
+                params: vec![("url".into(), "string".into())],
+                ret: Some("string".into()),
+                stream_item: None,
+                is_async: true,
+            },
+            WitMethod {
+                name: "name".into(),
+                params: vec![],
+                ret: Some("string".into()),
+                stream_item: None,
+                is_async: false,
+            },
+            WitMethod {
+                name: "ping".into(),
+                params: vec![],
+                ret: None,
+                stream_item: None,
+                is_async: true,
+            },
+        ];
+        let doc = render_wit("fetcher", &methods);
+        assert!(doc.contains("    fetch: async func(url: string) -> string;\n"));
+        assert!(doc.contains("    name: func() -> string;\n"));
+        assert!(doc.contains("    ping: async func();\n"));
+        // The carriers stay sync.
+        assert!(doc.contains("fidius-interface-hash: func() -> u64;"));
+        assert!(doc.contains("fidius-configure: func(config: list<u8>);"));
     }
 
     #[test]

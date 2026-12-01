@@ -33,3 +33,22 @@ fn vendored_wasi_http_version_is_pinned() {
          pin is a published ABI (ADR-0005), moved only deliberately."
     );
 }
+
+/// The WASI 0.3 pin (FIDIUS-T-0211). `http::p3` uses the `wasip3` crate at
+/// exactly 0.9.0, which is WASI 0.3.0: the version wasmtime 51 provides. The
+/// newer `wasip3` 0.10 targets 0.3.2. The runtime guard is
+/// `fidius-host/tests/macro_wasm_async_p3.rs`, which instantiates a guest built
+/// with this pin. Bumping wasmtime? Check what 0.3 version it provides, then move
+/// this pin and `PINNED_P3` in the same change.
+const PINNED_P3: &str = r#"wasip3 = { version = "=0.9.0", optional = true }"#;
+
+#[test]
+fn wasi_p3_version_is_pinned() {
+    let manifest = include_str!("../Cargo.toml");
+    assert!(
+        manifest.contains(PINNED_P3),
+        "fidius-guest's WASI 0.3 pin changed (expected `{PINNED_P3}` in Cargo.toml). \
+         wasip3 0.9.0 is WASI 0.3.0, what the host's wasmtime 51 provides. Move the \
+         pin only on purpose (FIDIUS-A-0005, FIDIUS-A-0012)."
+    );
+}

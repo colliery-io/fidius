@@ -399,6 +399,49 @@ fn generate_wasm_adapter(
     let hash_const = format_ident!("{}_INTERFACE_HASH", trait_name);
     let module_ident = format_ident!("__fidius_wasm_{}", instance_name);
 
+    // FIDIUS-T-0211 (FIDIUS-A-0012 section 3): an `async fn` becomes a
+    // component-model async export (`async func`, WASI 0.3). It needs the
+    // `wasi-p3` feature of this crate and the `wasm32-wasip3` target. An
+    // interface with no `async fn` takes none of this path and builds as before.
+    // A mixed interface builds for `wasm32-wasip3`; its sync methods stay plain
+    // `func` exports.
+    let first_async = methods.iter().find(|m| m.is_async);
+    if let Some(m) = first_async {
+        if !cfg!(feature = "wasi-p3") {
+            return wasm_async_error(
+                m.name,
+                "an `async fn` in a WASM guest is a WASI 0.3 async export: enable the \
+                 `wasi-p3` feature of fidius-macro (and of fidius-guest) and build for \
+                 target `wasm32-wasip3`",
+            );
+        }
+    }
+    for m in methods {
+        if m.is_async && (m.stream_item.is_some() || m.client_stream_item.is_some()) {
+            return wasm_async_error(
+                m.name,
+                "an `async fn` with a `Stream<T>` argument or return is not supported in a \
+                 WASM guest",
+            );
+        }
+    }
+    // An async export needs the WASI 0.3 target: refuse other wasm targets
+    // with a clear message instead of a component the host cannot call.
+    let p3_target_guard = match first_async {
+        Some(m) => {
+            let msg = format!(
+                "fidius WASM auto-export: method `{}` is an `async fn`, which builds as a \
+                 WASI 0.3 async export: build for target `wasm32-wasip3`",
+                m.name
+            );
+            quote! {
+                #[cfg(all(target_family = "wasm", not(target_env = "p3")))]
+                ::core::compile_error!(#msg);
+            }
+        }
+        None => quote! {},
+    };
+
     // Collect candidate user types (non-primitive path idents in signatures;
     // `#[derive(WitType)]` records/variants). Reject reference args (owned only,
     // v1). Then validate every type maps to WIT — a structurally-unsupported
@@ -482,6 +525,7 @@ fn generate_wasm_adapter(
                 params,
                 ret,
                 stream_item,
+                is_async: m.is_async,
             });
         }
         let wit_doc = render_wit(&iface_kebab, &wit_methods);
@@ -642,14 +686,16 @@ fn generate_wasm_adapter(
                     }
                 }
             } else {
-                let call = quote! { #dispatch_self.#mname(#(#arg_names),*) };
+                // An `async fn` (FIDIUS-T-0211): wit-bindgen's Guest method for an
+                // `async func` is itself `async fn`; it awaits the plugin method.
+                let (asyncness, call) = unary_call(m, &dispatch_self, arg_names);
                 if m.returns_result {
                     let ok = match m.ret_type.and_then(result_ok_type) {
                         Some(t) => quote! { #t },
                         None => quote! { () },
                     };
                     guest_items.push(quote! {
-                        fn #mname(#(#arg_names: #arg_types),*)
+                        #asyncness fn #mname(#(#arg_names: #arg_types),*)
                             -> Result<#ok, exports::fidius::#pkg_seg::#pkg_seg::PluginError> {
                             #call.map_err(|__e| exports::fidius::#pkg_seg::#pkg_seg::PluginError {
                                 code: __e.code, message: __e.message, details: __e.details,
@@ -658,16 +704,18 @@ fn generate_wasm_adapter(
                     });
                 } else {
                     match m.ret_type {
-                        Some(rt) => guest_items.push(
-                            quote! { fn #mname(#(#arg_names: #arg_types),*) -> #rt { #call } },
-                        ),
-                        None => guest_items
-                            .push(quote! { fn #mname(#(#arg_names: #arg_types),*) { #call } }),
+                        Some(rt) => guest_items.push(quote! {
+                            #asyncness fn #mname(#(#arg_names: #arg_types),*) -> #rt { #call }
+                        }),
+                        None => guest_items.push(quote! {
+                            #asyncness fn #mname(#(#arg_names: #arg_types),*) { #call }
+                        }),
                     }
                 }
             }
         }
         return quote! {
+            #p3_target_guard
             #[cfg(target_family = "wasm")]
             #[allow(warnings, clippy::all)]
             mod #module_ident {
@@ -890,7 +938,8 @@ fn generate_wasm_adapter(
             continue;
         }
 
-        let call = quote! { #dispatch_self.#mname(#(#call_args),*) };
+        // An `async fn` (FIDIUS-T-0211) awaits the plugin method.
+        let (asyncness, call) = unary_call(m, &dispatch_self, &call_args);
         if m.returns_result {
             let ok = m.ret_type.and_then(result_ok_type);
             let gen_ok = match ok {
@@ -906,7 +955,7 @@ fn generate_wasm_adapter(
                 None => quote! {},
             };
             guest_methods.push(quote! {
-                fn #mname(#(#arg_sig),*)
+                #asyncness fn #mname(#(#arg_sig),*)
                     -> Result<#gen_ok, exports::fidius::#pkg_seg::#pkg_seg::PluginError> {
                     #call #ok_map .map_err(|__e| exports::fidius::#pkg_seg::#pkg_seg::PluginError {
                         code: __e.code, message: __e.message, details: __e.details,
@@ -919,16 +968,19 @@ fn generate_wasm_adapter(
                     let gen_ret = gen_type(rt, &known, &pkg_seg);
                     let e: syn::Expr =
                         syn::parse_str(&conv_expr("__r", rt, &known)).expect("conv expr");
-                    guest_methods.push(
-                        quote! { fn #mname(#(#arg_sig),*) -> #gen_ret { let __r = #call; #e } },
-                    );
+                    guest_methods.push(quote! {
+                        #asyncness fn #mname(#(#arg_sig),*) -> #gen_ret { let __r = #call; #e }
+                    });
                 }
-                None => guest_methods.push(quote! { fn #mname(#(#arg_sig),*) { #call } }),
+                None => {
+                    guest_methods.push(quote! { #asyncness fn #mname(#(#arg_sig),*) { #call } })
+                }
             }
         }
     }
 
     quote! {
+        #p3_target_guard
         #[cfg(target_family = "wasm")]
         #[allow(warnings, clippy::all)]
         mod #module_ident {
@@ -1070,6 +1122,35 @@ fn wasm_two_generics(seg: &syn::PathSegment) -> Option<(&Type, &Type)> {
         }
     }
     None
+}
+
+/// The call of a unary plugin method from the WASM Guest impl: the `async`
+/// keyword for the Guest method and the call expression. For an `async fn`
+/// (FIDIUS-T-0211) the Guest method is `async fn` and awaits the plugin method.
+fn unary_call<A: quote::ToTokens>(
+    m: &MethodInfo,
+    dispatch_self: &TokenStream,
+    args: &[A],
+) -> (TokenStream, TokenStream) {
+    let mname = m.name;
+    if m.is_async {
+        (
+            quote! { async },
+            quote! { #dispatch_self.#mname(#(#args),*).await },
+        )
+    } else {
+        (quote! {}, quote! { #dispatch_self.#mname(#(#args),*) })
+    }
+}
+
+/// A wasm-gated `compile_error!` for an `async fn` the WASM auto-export cannot
+/// build (FIDIUS-T-0211). A no-op on native builds.
+fn wasm_async_error(method: &Ident, reason: &str) -> TokenStream {
+    let msg = format!("fidius WASM auto-export: method `{method}` — {reason}.");
+    quote! {
+        #[cfg(target_family = "wasm")]
+        ::core::compile_error!(#msg);
+    }
 }
 
 /// Emit a `#[cfg(target_family = "wasm")]`-gated `compile_error!` for a method
