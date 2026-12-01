@@ -31,8 +31,7 @@ use std::task::{Context, Poll};
 use bytes::{Bytes, BytesMut};
 use http_body::{Body, Frame, SizeHint};
 use http_body_util::BodyExt;
-use wasmtime_wasi_http::p2::bindings::http::types::ErrorCode;
-use wasmtime_wasi_http::p2::body::HyperOutgoingBody;
+use wasmtime_wasi_http::{Error as HttpError, WasiBody};
 
 /// Cap on the bytes a [`TeeBody`] captures for replay (64 KiB). A body that
 /// grows past this is dispatched as usual but is not replayable — a
@@ -86,11 +85,11 @@ impl CaptureHandle {
 /// whose end was observed at wrap time advertises `is_end_stream()`, so e.g.
 /// a bodiless GET goes out with no framing instead of an empty chunked body.
 pub(crate) struct TeeBody {
-    inner: HyperOutgoingBody,
+    inner: WasiBody,
     capture: Arc<Mutex<CaptureInner>>,
     /// Frames pulled out of `inner` by [`prime`](Self::prime), replayed to
     /// the real consumer before `inner` is polled again.
-    stash: std::collections::VecDeque<Result<Frame<Bytes>, ErrorCode>>,
+    stash: std::collections::VecDeque<Result<Frame<Bytes>, HttpError>>,
     /// `inner` returned end-of-stream during priming; it must not be polled
     /// again.
     ended: bool,
@@ -98,8 +97,8 @@ pub(crate) struct TeeBody {
 
 impl TeeBody {
     /// Wrap `inner`, returning the teed body (boxed back to the
-    /// [`HyperOutgoingBody`] shape dispatch expects) and the capture handle.
-    pub(crate) fn wrap(inner: HyperOutgoingBody) -> (HyperOutgoingBody, CaptureHandle) {
+    /// [`WasiBody`] shape dispatch expects) and the capture handle.
+    pub(crate) fn wrap(inner: WasiBody) -> (WasiBody, CaptureHandle) {
         let capture = Arc::new(Mutex::new(CaptureInner {
             buf: BytesMut::new(),
             state: CaptureState::Incomplete,
@@ -186,7 +185,7 @@ impl TeeBody {
 
 impl Body for TeeBody {
     type Data = Bytes;
-    type Error = ErrorCode;
+    type Error = HttpError;
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
@@ -232,7 +231,7 @@ impl Body for TeeBody {
 
 /// A replayable body carrying previously captured bytes, for the retry
 /// dispatch.
-pub(crate) fn replay_body(bytes: Bytes) -> HyperOutgoingBody {
+pub(crate) fn replay_body(bytes: Bytes) -> WasiBody {
     http_body_util::Full::new(bytes)
         .map_err(|never| match never {})
         .boxed_unsync()
@@ -248,7 +247,7 @@ mod tests {
 
     impl Body for FrameBody {
         type Data = Bytes;
-        type Error = ErrorCode;
+        type Error = HttpError;
 
         fn poll_frame(
             mut self: Pin<&mut Self>,
@@ -258,12 +257,12 @@ mod tests {
         }
     }
 
-    fn scripted(frames: Vec<Frame<Bytes>>) -> HyperOutgoingBody {
+    fn scripted(frames: Vec<Frame<Bytes>>) -> WasiBody {
         FrameBody(frames.into()).boxed_unsync()
     }
 
     /// Drain a body to end-of-stream, returning the concatenated data frames.
-    async fn drain(mut body: HyperOutgoingBody) -> Vec<u8> {
+    async fn drain(mut body: WasiBody) -> Vec<u8> {
         let mut out = Vec::new();
         while let Some(frame) = body.frame().await {
             if let Some(data) = frame.expect("scripted bodies never error").data_ref() {
@@ -283,7 +282,7 @@ mod tests {
 
     impl Body for PendingFirst {
         type Data = Bytes;
-        type Error = ErrorCode;
+        type Error = HttpError;
 
         fn poll_frame(
             mut self: Pin<&mut Self>,

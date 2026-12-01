@@ -31,25 +31,18 @@ use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::executor::name_lookup::ip_name_lookup;
 use fidius_core::Value;
 use wasmtime::component::{Component, InstancePre, Linker, Val};
 use wasmtime::{Engine, Store};
 use wasmtime_wasi::p2::add_to_linker_sync;
-use wasmtime_wasi::p2::bindings::sockets::ip_name_lookup;
 use wasmtime_wasi::sockets::SocketAddrUse;
-use wasmtime_wasi::{
-    DirPerms, FilePerms, ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView,
+use wasmtime_wasi::{FsPerms, ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
+use wasmtime_wasi_http::p2::add_only_http_to_linker_sync;
+use wasmtime_wasi_http::{
+    Error as HttpError, RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks,
+    WasiHttpView,
 };
-use wasmtime_wasi_http::p2::bindings::http::types::ErrorCode;
-use wasmtime_wasi_http::p2::body::HyperOutgoingBody;
-use wasmtime_wasi_http::p2::types::{
-    HostFutureIncomingResponse, IncomingResponse, OutgoingRequestConfig,
-};
-use wasmtime_wasi_http::p2::{
-    add_only_http_to_linker_sync, default_send_request, default_send_request_handler, HttpResult,
-    WasiHttpCtxView, WasiHttpHooks, WasiHttpView,
-};
-use wasmtime_wasi_http::WasiHttpCtx;
 
 use crate::error::CallError;
 use crate::executor::body_tee::{replay_body, CaptureHandle, TeeBody};
@@ -267,30 +260,57 @@ struct EgressHooks {
     policy: Option<Arc<dyn EgressPolicy>>,
 }
 
+/// The future that drives a dispatched request's connection after its response
+/// head arrived (wasi-http's `send_request` contract). Dropping it aborts the
+/// connection.
+type IoFuture = Box<dyn std::future::Future<Output = Result<(), HttpError>> + Send>;
+
+/// What a dispatch gives back: the response head with its body, and the
+/// connection driver.
+type SendResult = Result<(http::Response<WasiBody>, IoFuture), HttpError>;
+
+type SendFuture = Box<dyn std::future::Future<Output = SendResult> + Send>;
+
+fn denied() -> SendFuture {
+    Box::new(async { Err(HttpError::HttpRequestDenied) })
+}
+
+/// One dispatch through wasi-http's default client. `options` carries the
+/// guest's connect / first-byte / between-bytes timeouts.
+async fn send(request: http::Request<WasiBody>, options: Option<RequestOptions>) -> SendResult {
+    use http_body_util::BodyExt;
+    let (response, io) = wasmtime_wasi_http::default_send_request(request, options).await?;
+    Ok((
+        response.map(BodyExt::boxed_unsync),
+        Box::new(io) as IoFuture,
+    ))
+}
+
 impl WasiHttpHooks for EgressHooks {
     fn send_request(
         &mut self,
-        request: http::Request<HyperOutgoingBody>,
-        config: OutgoingRequestConfig,
-    ) -> HttpResult<HostFutureIncomingResponse> {
+        request: http::Request<WasiBody>,
+        options: Option<RequestOptions>,
+        fut: IoFuture,
+    ) -> SendFuture {
+        // `fut` reports a later response-processing error to the host; the
+        // default client ignores it too.
+        let _ = fut;
         let Some(policy) = self.policy.as_ref() else {
-            return Err(ErrorCode::HttpRequestDenied.into());
+            return denied();
         };
         // Split off the body so the policy works in pure `http`-crate types,
-        // then reassemble for dispatch.
+        // then reassemble for dispatch. `authorize` runs here, at dispatch
+        // time, never inside the returned future.
         let (mut parts, body) = request.into_parts();
 
         if !policy.observes_responses() {
             // The pre-FIDIUS-I-0035 path, kept literally: no tee, no
-            // observation. Byte-identical for every policy that doesn't opt
-            // into the response hook.
+            // observation.
             if policy.authorize(&mut parts).is_err() {
-                return Err(ErrorCode::HttpRequestDenied.into());
+                return denied();
             }
-            return Ok(default_send_request(
-                http::Request::from_parts(parts, body),
-                config,
-            ));
+            return Box::new(send(http::Request::from_parts(parts, body), options));
         }
 
         // Observing path (FIDIUS-I-0035). The clone MUST be taken before
@@ -298,28 +318,15 @@ impl WasiHttpHooks for EgressHooks {
         // request already carrying the policy's own (stale) injected headers.
         let original = parts.clone();
         if policy.authorize(&mut parts).is_err() {
-            return Err(ErrorCode::HttpRequestDenied.into());
+            return denied();
         }
+        // The tee primes here, at dispatch, so a body the guest already
+        // finished is replayable.
         let (teed, capture) = TeeBody::wrap(body);
         let policy = Arc::clone(policy);
-        // Mirror `default_send_request`: spawn the dispatch and hand back the
-        // pending future the guest polls.
-        let handle = wasmtime_wasi::runtime::spawn(async move {
-            Ok(dispatch_observed(policy, original, parts, teed, capture, config).await)
-        });
-        Ok(HostFutureIncomingResponse::pending(handle))
-    }
-}
-
-/// Copy an [`OutgoingRequestConfig`] (all-`Copy` fields; the type itself isn't
-/// `Clone` upstream). The retry attempt reuses the same budget, so connect and
-/// first-byte timeouts apply **per attempt**.
-fn copy_config(c: &OutgoingRequestConfig) -> OutgoingRequestConfig {
-    OutgoingRequestConfig {
-        use_tls: c.use_tls,
-        connect_timeout: c.connect_timeout,
-        first_byte_timeout: c.first_byte_timeout,
-        between_bytes_timeout: c.between_bytes_timeout,
+        Box::new(dispatch_observed(
+            policy, original, parts, teed, capture, options,
+        ))
     }
 }
 
@@ -329,55 +336,51 @@ fn copy_config(c: &OutgoingRequestConfig) -> OutgoingRequestConfig {
 /// exists for a policy to drive.
 ///
 /// `original` is the pre-`authorize` parts; `dispatched` the as-sent parts.
+/// The retry reuses `options` (they are `Copy`), so connect and first-byte
+/// timeouts apply **per attempt**.
 async fn dispatch_observed(
     policy: Arc<dyn EgressPolicy>,
     original: http::request::Parts,
     dispatched: http::request::Parts,
-    body: HyperOutgoingBody,
+    body: WasiBody,
     capture: CaptureHandle,
-    config: OutgoingRequestConfig,
-) -> Result<IncomingResponse, ErrorCode> {
-    let retry_config = copy_config(&config);
+    options: Option<RequestOptions>,
+) -> SendResult {
     // A transport error (`Err`) propagates to the guest exactly as today —
     // `on_response` observes only actual responses.
-    let first =
-        default_send_request_handler(http::Request::from_parts(dispatched.clone(), body), config)
-            .await?;
+    let (first, first_io) =
+        send(http::Request::from_parts(dispatched.clone(), body), options).await?;
 
     let replay = capture.replayable();
     let directive = policy.on_response(
         &dispatched,
-        first.resp.status(),
-        first.resp.headers(),
+        first.status(),
+        first.headers(),
         replay.is_some(),
     );
     let (ResponseDirective::RetryOnce, Some(bytes)) = (directive, replay) else {
-        return Ok(first);
+        return Ok((first, first_io));
     };
 
-    // Discard the observed response (dropping it aborts its body worker) and
-    // re-authorize a clean clone of the original parts — the policy injects
-    // its fresh credential here. A denial is terminal: the policy consumed
-    // the response and then refused to re-stamp.
+    // Discard the observed response and its connection, and re-authorize a
+    // clean clone of the original parts — the policy injects its fresh
+    // credential here. A denial is terminal: the policy consumed the response
+    // and then refused to re-stamp.
     drop(first);
+    drop(first_io);
     let mut retry_parts = original;
     if policy.authorize(&mut retry_parts).is_err() {
-        return Err(ErrorCode::HttpRequestDenied);
+        return Err(HttpError::HttpRequestDenied);
     }
-    let second = default_send_request_handler(
+    let (second, second_io) = send(
         http::Request::from_parts(retry_parts.clone(), replay_body(bytes)),
-        retry_config,
+        options,
     )
     .await?;
     // Observability only: `retry_available = false`, directive ignored — the
     // second response forwards unconditionally.
-    let _ = policy.on_response(
-        &retry_parts,
-        second.resp.status(),
-        second.resp.headers(),
-        false,
-    );
-    Ok(second)
+    let _ = policy.on_response(&retry_parts, second.status(), second.headers(), false);
+    Ok((second, second_io))
 }
 
 /// Per-store host state. The `WasiCtx` is built from the capability allow-list
@@ -691,11 +694,11 @@ fn build_wasi_ctx(
             // skipped — the guest's open() then fails with a normal WASI error.
             _ if c.starts_with("fs:ro:") => {
                 let path = &c["fs:ro:".len()..];
-                let _ = b.preopened_dir(path, path, DirPerms::READ, FilePerms::READ);
+                let _ = b.preopened_dir(path, path, FsPerms::ReadOnly);
             }
             _ if c.starts_with("fs:rw:") => {
                 let path = &c["fs:rw:".len()..];
-                let _ = b.preopened_dir(path, path, DirPerms::all(), FilePerms::all());
+                let _ = b.preopened_dir(path, path, FsPerms::ReadWrite);
             }
             _ => {}
         }
@@ -734,17 +737,25 @@ fn build_wasi_ctx(
                                 })
                                 .is_ok()
                     }
-                    // Outbound UDP (connected send or one-shot datagram) →
+                    // Outbound UDP (a connect, or a datagram sent) →
                     // authorize_udp, on the remote peer.
-                    SocketAddrUse::UdpConnect | SocketAddrUse::UdpOutgoingDatagram => {
-                        wants_udp && policy.authorize_udp(&addr).is_ok()
-                    }
+                    SocketAddrUse::UdpSend => wants_udp && policy.authorize_udp(&addr).is_ok(),
+                    // A datagram received. Before wasmtime 51 there was no check
+                    // here and a `udp` grant received from any peer; kept as is.
+                    SocketAddrUse::UdpReceive => wants_udp,
                     // Binding the local UDP source socket is setup, not a peer; allow
                     // it only as part of an active `udp` grant (the actual peer is
-                    // gated on connect/send above).
+                    // gated on send above).
                     SocketAddrUse::UdpBind => wants_udp,
-                    // Inbound TCP (bind/listen) is never reachable through this tier.
-                    SocketAddrUse::TcpBind => false,
+                    // From wasmtime 51 a TCP connect first checks its implicit
+                    // bind, on the wildcard address with port 0. Allow only that
+                    // shape, under a `tcp` grant: a bind to a chosen address or
+                    // port is inbound setup.
+                    SocketAddrUse::TcpBind => {
+                        wants_tcp && addr.ip().is_unspecified() && addr.port() == 0
+                    }
+                    // Inbound TCP (listen/accept) is never reachable through this tier.
+                    SocketAddrUse::TcpListen | SocketAddrUse::TcpAccept => false,
                 };
                 Box::pin(async move { allowed })
                     as Pin<Box<dyn Future<Output = bool> + Send + Sync>>
@@ -1171,10 +1182,7 @@ impl WasmComponentExecutor {
     /// Takes effect for stores created after the call (per-call stores and
     /// a subsequent `configure`'s persistent store).
     #[doc(hidden)]
-    pub fn set_resolver(
-        &mut self,
-        resolver: Arc<dyn Fn(&str) -> std::io::Result<Vec<IpAddr>> + Send + Sync>,
-    ) {
+    pub fn set_resolver(&mut self, resolver: Resolver) {
         self.resolver = resolver;
     }
 
@@ -2313,8 +2321,8 @@ mod egress_policy_tests {
 #[cfg(test)]
 mod response_hook_dispatch_tests {
     use super::{
-        dispatch_observed, EgressDenied, EgressPolicy, OutgoingRequestConfig, ResponseDirective,
-        TeeBody,
+        dispatch_observed, EgressDenied, EgressPolicy, RequestOptions, ResponseDirective,
+        SendResult, TeeBody,
     };
     use crate::executor::body_tee::replay_body;
     use std::io::{Read as _, Write as _};
@@ -2366,14 +2374,13 @@ mod response_hook_dispatch_tests {
             .0
     }
 
-    fn config() -> OutgoingRequestConfig {
-        let t = std::time::Duration::from_secs(5);
-        OutgoingRequestConfig {
-            use_tls: false,
+    fn config() -> Option<RequestOptions> {
+        let t = Some(std::time::Duration::from_secs(5));
+        Some(RequestOptions {
             connect_timeout: t,
             first_byte_timeout: t,
             between_bytes_timeout: t,
-        }
+        })
     }
 
     /// An empty body in the shape wasi-http's `BodyImpl` hands us: end only
@@ -2382,7 +2389,7 @@ mod response_hook_dispatch_tests {
     struct ChannelShapedEmpty;
     impl http_body::Body for ChannelShapedEmpty {
         type Data = bytes::Bytes;
-        type Error = super::ErrorCode;
+        type Error = super::HttpError;
         fn poll_frame(
             self: std::pin::Pin<&mut Self>,
             _cx: &mut std::task::Context<'_>,
@@ -2393,10 +2400,7 @@ mod response_hook_dispatch_tests {
 
     /// Run the observing dispatch the way `send_request` does: pre-authorize
     /// clone, authorize, tee a wasi-http-shaped empty body, dispatch.
-    async fn run(
-        policy: Arc<dyn EgressPolicy>,
-        addr: &str,
-    ) -> Result<super::IncomingResponse, super::ErrorCode> {
+    async fn run(policy: Arc<dyn EgressPolicy>, addr: &str) -> SendResult {
         use http_body_util::BodyExt;
         let mut parts = parts_for(addr);
         let original = parts.clone();
@@ -2463,7 +2467,7 @@ mod response_hook_dispatch_tests {
         let policy = Arc::new(RefreshOn401::new());
 
         let resp = run(policy.clone(), &addr).await.expect("dispatch succeeds");
-        assert_eq!(resp.resp.status(), http::StatusCode::OK);
+        assert_eq!(resp.0.status(), http::StatusCode::OK);
 
         // The server saw exactly two requests: stale credential, then fresh.
         let first = heads.recv().unwrap();
@@ -2507,11 +2511,12 @@ mod response_hook_dispatch_tests {
     #[tokio::test]
     async fn deny_on_retry_maps_to_request_denied() {
         let (addr, heads) = scripted_server(&[R401]);
-        let err = run(Arc::new(DenyOnRetry(AtomicUsize::new(0))), &addr)
-            .await
-            .expect_err("retry authorize denied");
+        // The Ok side holds a connection future, which has no `Debug`.
+        let Err(err) = run(Arc::new(DenyOnRetry(AtomicUsize::new(0))), &addr).await else {
+            panic!("retry authorize denied, but the dispatch succeeded");
+        };
         assert!(
-            matches!(err, super::ErrorCode::HttpRequestDenied),
+            matches!(err, super::HttpError::HttpRequestDenied),
             "got: {err:?}"
         );
         let _ = heads.recv().unwrap();
@@ -2545,7 +2550,7 @@ mod response_hook_dispatch_tests {
     async fn retry_is_bounded_to_one() {
         let (addr, heads) = scripted_server(&[R401, R401]);
         let resp = run(Arc::new(AlwaysRetry), &addr).await.expect("forwarded");
-        assert_eq!(resp.resp.status(), http::StatusCode::UNAUTHORIZED);
+        assert_eq!(resp.0.status(), http::StatusCode::UNAUTHORIZED);
         let _ = heads.recv().unwrap();
         let _ = heads.recv().unwrap();
         assert!(
@@ -2591,7 +2596,7 @@ mod response_hook_dispatch_tests {
         let resp = dispatch_observed(policy, original, parts, teed, capture, config())
             .await
             .expect("401 forwards");
-        assert_eq!(resp.resp.status(), http::StatusCode::UNAUTHORIZED);
+        assert_eq!(resp.0.status(), http::StatusCode::UNAUTHORIZED);
         rx.recv().unwrap();
         assert!(rx.try_recv().is_err(), "no retry for an oversized body");
     }
@@ -2607,7 +2612,7 @@ mod response_hook_dispatch_tests {
         struct TrailerBody(Vec<Frame<bytes::Bytes>>);
         impl Body for TrailerBody {
             type Data = bytes::Bytes;
-            type Error = super::ErrorCode;
+            type Error = super::HttpError;
             fn poll_frame(
                 mut self: Pin<&mut Self>,
                 _cx: &mut Context<'_>,
@@ -2638,7 +2643,7 @@ mod response_hook_dispatch_tests {
         let resp = dispatch_observed(policy, original, parts, teed, capture, config())
             .await
             .expect("401 forwards");
-        assert_eq!(resp.resp.status(), http::StatusCode::UNAUTHORIZED);
+        assert_eq!(resp.0.status(), http::StatusCode::UNAUTHORIZED);
         let _ = heads.recv().unwrap();
         assert!(heads.try_recv().is_err(), "no retry for a trailered body");
     }
