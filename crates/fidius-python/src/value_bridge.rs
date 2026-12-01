@@ -73,16 +73,16 @@ pub fn pyobject_to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     if obj.is_none() {
         return Ok(Value::Null);
     }
-    if let Ok(b) = obj.downcast::<PyBool>() {
+    if let Ok(b) = obj.cast::<PyBool>() {
         return Ok(Value::Bool(b.is_true()));
     }
-    if let Ok(s) = obj.downcast::<PyString>() {
+    if let Ok(s) = obj.cast::<PyString>() {
         return Ok(Value::String(s.extract()?));
     }
     // PyBytes: encode as a JSON array of byte values; host-side adapters
     // can recover Vec<u8>. Plugins that want zero-copy bulk bytes should
     // use #[wire(raw)] instead.
-    if let Ok(b) = obj.downcast::<PyBytes>() {
+    if let Ok(b) = obj.cast::<PyBytes>() {
         let bytes: &[u8] = b.as_bytes();
         let arr: Vec<Value> = bytes
             .iter()
@@ -90,14 +90,14 @@ pub fn pyobject_to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
             .collect();
         return Ok(Value::Array(arr));
     }
-    if let Ok(_f) = obj.downcast::<PyFloat>() {
+    if let Ok(_f) = obj.cast::<PyFloat>() {
         let f: f64 = obj.extract()?;
         let n = serde_json::Number::from_f64(f).ok_or_else(|| {
             pyo3::exceptions::PyValueError::new_err("non-finite float cannot be encoded to JSON")
         })?;
         return Ok(Value::Number(n));
     }
-    if let Ok(_i) = obj.downcast::<PyInt>() {
+    if let Ok(_i) = obj.cast::<PyInt>() {
         // Try i64, then u64, then fall back to f64.
         if let Ok(i) = obj.extract::<i64>() {
             return Ok(Value::Number(i.into()));
@@ -110,21 +110,21 @@ pub fn pyobject_to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
             .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("integer too large for JSON"))?;
         return Ok(Value::Number(n));
     }
-    if let Ok(list) = obj.downcast::<PyList>() {
+    if let Ok(list) = obj.cast::<PyList>() {
         let mut out = Vec::with_capacity(list.len());
         for item in list.iter() {
             out.push(pyobject_to_value(&item)?);
         }
         return Ok(Value::Array(out));
     }
-    if let Ok(tuple) = obj.downcast::<PyTuple>() {
+    if let Ok(tuple) = obj.cast::<PyTuple>() {
         let mut out = Vec::with_capacity(tuple.len());
         for item in tuple.iter() {
             out.push(pyobject_to_value(&item)?);
         }
         return Ok(Value::Array(out));
     }
-    if let Ok(dict) = obj.downcast::<PyDict>() {
+    if let Ok(dict) = obj.cast::<PyDict>() {
         let mut map = Map::new();
         for (k, v) in dict.iter() {
             let key: String = k
@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn roundtrip_primitives() {
         crate::ensure_initialized();
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             for v in [
                 json!(null),
                 json!(true),

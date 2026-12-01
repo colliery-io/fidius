@@ -118,7 +118,7 @@ pub fn load_python_plugin(
         "loading python plugin"
     );
 
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         prepend_sys_path(py, package_dir)?;
         let module = py.import(py_meta.entry_module.as_str()).map_err(|e| {
             PythonLoadError::ImportFailed {
@@ -173,7 +173,7 @@ pub fn load_python_plugin_configured(
                 path: package_dir.display().to_string(),
             })?;
 
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         prepend_sys_path(py, package_dir)?;
         let module = py.import(py_meta.entry_module.as_str()).map_err(|e| {
             PythonLoadError::ImportFailed {
@@ -216,7 +216,7 @@ fn prepend_sys_path(py: Python<'_>, dir: &Path) -> Result<(), PythonLoadError> {
         .getattr("path")
         .map_err(|e| import_failure("sys.path", e))?;
     let path: Bound<'_, PyList> = path_attr
-        .downcast::<PyList>()
+        .cast::<PyList>()
         .map_err(|e| PythonLoadError::ImportFailed {
             module: "sys".into(),
             message: format!("sys.path is not a list: {e}"),

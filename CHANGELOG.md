@@ -2,6 +2,21 @@
 
 # Changelog
 
+## 0.5.10 — host crates pass clippy with the interface macro (FIDIUS-T-0204)
+
+### Changed
+
+- **PyO3 0.29 (was 0.25): Python up to 3.15.** `fidius-python` and the
+  `python` feature of `fidius-host` build against PyO3 0.29, which supports
+  CPython 3.8 to 3.15 (FIDIUS-T-0204).
+
+### Fixed
+
+- **`#[plugin_interface]` vtable code passes clippy in the host crate.** The
+  vtable constructor now uses field shorthand (no `redundant_field_names`)
+  and allows `too_many_arguments`, since it takes one argument per method.
+  Host crates can drop their own allows of these two lints (FIDIUS-T-0204).
+
 ## 0.5.9 — egress response hook: observation + bounded auth-retry (FIDIUS-I-0035)
 
 ### Added

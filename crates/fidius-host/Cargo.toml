@@ -1,6 +1,6 @@
 [package]
 name = "fidius-host"
-version = "0.5.9"
+version = "0.5.10"
 edition = "2021"
 description = "Host-side loading and calling for the Fidius plugin framework"
 license = "Apache-2.0"
@@ -12,7 +12,7 @@ tracing = ["dep:tracing"]
 # CPython via PyO3), the new `host.load_python(...)` API, and python
 # packages in `discover()`. Default-off so cdylib-only consumers stay
 # thin and don't link libpython.
-python = ["dep:fidius-python"]
+python = ["dep:fidius-python", "dep:pyo3"]
 # Enable the sandboxed WASM component backend (FIDIUS-I-0021 Phase 2). Pulls in
 # wasmtime and the `WasmComponentExecutor` / `host.load_wasm(...)` API. Default-off
 # so cdylib/Python-only consumers don't link wasmtime.
@@ -33,7 +33,7 @@ wasm = [
 streaming = ["dep:futures", "dep:async-trait", "dep:tokio"]
 
 [dependencies]
-fidius-core = { path = "../fidius-core", version = "0.5.9" }
+fidius-core = { path = "../fidius-core", version = "0.5.10" }
 libloading = { workspace = true }
 ed25519-dalek = { workspace = true }
 thiserror = { workspace = true }
@@ -43,7 +43,10 @@ tracing = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
 async-trait = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["sync", "rt"], optional = true }
-fidius-python = { path = "../fidius-python", version = "0.5.9", optional = true }
+fidius-python = { path = "../fidius-python", version = "0.5.10", optional = true }
+# Not used in code: PyO3 0.29's `pyo3_build_config::get()` (build.rs) needs a
+# direct dependency on `pyo3` to read the interpreter config.
+pyo3 = { workspace = true, optional = true }
 # Component Model runtime for the wasm backend. `component-model` + `cranelift`
 # are on by default; we keep defaults for JIT + AOT (.cwasm) support.
 wasmtime = { version = "46", optional = true }
@@ -75,7 +78,7 @@ http-body-util = { version = "0.1", optional = true }
 # `resolve-config` gates `use_pyo3_cfgs`/`get`, which build.rs calls. Without
 # it, the build script only compiles when another crate in the graph happens
 # to unify the feature in — building this crate in isolation fails.
-pyo3-build-config = { version = "0.25", features = ["resolve-config"] }
+pyo3-build-config = { version = "0.29", features = ["resolve-config"] }
 
 [dev-dependencies]
 tempfile = "3"

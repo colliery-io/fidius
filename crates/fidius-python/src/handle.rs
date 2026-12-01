@@ -145,7 +145,7 @@ impl PythonPluginHandle {
         let input_value: serde_json::Value = serde_json::from_slice(input_json)
             .map_err(|e| PythonCallError::InputDecode(e.to_string()))?;
 
-        let result_value = Python::with_gil(|py| -> Result<serde_json::Value, PythonCallError> {
+        let result_value = Python::attach(|py| -> Result<serde_json::Value, PythonCallError> {
             let callable = method.callable.bind(py);
             let py_args = build_call_args(py, &input_value)
                 .map_err(|e| PythonCallError::InputDecode(e.to_string()))?;
@@ -172,7 +172,7 @@ impl PythonPluginHandle {
         let args: serde_json::Value = serde_json::from_slice(args_json)
             .map_err(|e| PythonCallError::InputDecode(e.to_string()))?;
 
-        let result_value = Python::with_gil(|py| -> Result<serde_json::Value, PythonCallError> {
+        let result_value = Python::attach(|py| -> Result<serde_json::Value, PythonCallError> {
             let callable = method.callable.bind(py);
             // The stream argument: a host-fed Python iterator (first positional, lazy).
             let stream = Py::new(
@@ -225,7 +225,7 @@ impl PythonPluginHandle {
         let args: serde_json::Value = serde_json::from_slice(args_json)
             .map_err(|e| PythonCallError::InputDecode(e.to_string()))?;
 
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let callable = method.callable.bind(py);
             // First positional arg: the host-fed input iterator (CS2.4, lazy).
             let stream = Py::new(
@@ -281,7 +281,7 @@ impl PythonPluginHandle {
         let input_value: serde_json::Value = serde_json::from_slice(input_json)
             .map_err(|e| PythonCallError::InputDecode(e.to_string()))?;
 
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let callable = method.callable.bind(py);
             let py_args = build_call_args(py, &input_value)
                 .map_err(|e| PythonCallError::InputDecode(e.to_string()))?;
@@ -303,7 +303,7 @@ impl PythonPluginHandle {
     pub fn call_raw(&self, method_index: usize, input: &[u8]) -> Result<Vec<u8>, PythonCallError> {
         let method = self.lookup_method(method_index, true)?;
 
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let callable = method.callable.bind(py);
             let arg = PyBytes::new(py, input);
             let result = callable

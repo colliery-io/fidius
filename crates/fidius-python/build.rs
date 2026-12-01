@@ -27,7 +27,7 @@ fn main() {
     pyo3_build_config::use_pyo3_cfgs();
 
     let config = pyo3_build_config::get();
-    if let Some(lib_dir) = &config.lib_dir {
+    if let Some(lib_dir) = config.lib_dir() {
         // macOS framework Python: lib_dir looks like
         // /opt/homebrew/Frameworks/Python.framework/Versions/3.X/lib
         // and the dylib loads as @rpath/Python3.framework/...
@@ -37,9 +37,9 @@ fn main() {
             std::path::Path::new(parts[0])
                 .parent()
                 .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| lib_dir.clone())
+                .unwrap_or_else(|| lib_dir.to_string())
         } else {
-            lib_dir.clone()
+            lib_dir.to_string()
         };
 
         println!("cargo:rustc-link-arg=-Wl,-rpath,{rpath}");
