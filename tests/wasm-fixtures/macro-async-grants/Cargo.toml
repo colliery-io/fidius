@@ -1,0 +1,32 @@
+# Standalone — kept out of the parent fidius workspace. WASI 0.3 grants fixture
+# (FIDIUS-T-0213): `async fn` methods built for `wasm32-wasip3` that reach each
+# WASI 0.3 interface the host links (except wasi:http, which is in
+# `macro-async-egress`) through the `wasip3` bindings directly: environment,
+# stdio, clocks, random, filesystem, sockets and name lookup. The host tests run
+# the WASI 0.2 grant cases on it. The trait sits in `src/interface.rs`, which
+# the host test includes.
+[workspace]
+
+[package]
+name = "macro-async-grants"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+host = []
+
+[dependencies]
+fidius-guest = { path = "../../../crates/fidius-guest", features = ["wasi-p3"] }
+fidius-macro = { path = "../../../crates/fidius-macro", features = ["wasi-p3"] }
+# The WASI 0.3 bindings, at fidius-guest's pin (WASI 0.3.0).
+wasip3 = "=0.9.0"
+wit-bindgen = "0.62"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

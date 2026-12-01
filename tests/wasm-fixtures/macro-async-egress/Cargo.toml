@@ -1,0 +1,29 @@
+# Standalone — kept out of the parent fidius workspace. WASI 0.3 egress fixture
+# (FIDIUS-T-0213): `async fn` methods built for `wasm32-wasip3` that make
+# wasi:http 0.3 requests through `fidius_guest::http::p3` (GET, POST, and GET
+# with a timeout). The host tests run the WASI 0.2 egress and response-hook
+# cases on it. The trait sits in `src/interface.rs`, which the host test
+# includes.
+[workspace]
+
+[package]
+name = "macro-async-egress"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+host = []
+
+[dependencies]
+fidius-guest = { path = "../../../crates/fidius-guest", features = ["wasi-p3"] }
+fidius-macro = { path = "../../../crates/fidius-macro", features = ["wasi-p3"] }
+wit-bindgen = "0.62"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

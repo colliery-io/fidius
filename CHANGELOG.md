@@ -27,8 +27,8 @@
     fallback.
 - **fidius-host loads WASI 0.3 components and calls their async exports
   (FIDIUS-T-0212, FIDIUS-A-0012).** Behind the new `wasi-p3` feature of
-  `fidius-host`, off by default. **Not for use yet:** the capability grants
-  do not cover the WASI 0.3 interfaces until FIDIUS-T-0213.
+  `fidius-host`, off by default. **Not for use yet.** The capability grants
+  cover the WASI 0.3 interfaces from FIDIUS-T-0213 (next entry).
   - One engine and one linker serve both: WASI 0.3 is linked beside 0.2, so
     every WASI 0.2 component loads and runs as before. wasi:http 0.3 is
     linked only under the same two keys as 0.2 (the `http` capability and an
@@ -42,6 +42,26 @@
     error that names the feature.
   - Wasmtime 51 marks its `p3` modules experimental; fidius uses them in one
     module, `executor/wasm/p3.rs`.
+- **The capability grants and the `EgressPolicy` apply to WASI 0.3 guests
+  (FIDIUS-T-0213, FIDIUS-A-0012).** With `wasi-p3`, a WASI 0.3 guest gets no
+  more than a WASI 0.2 guest. Each WASI 0.3 interface the host links is under
+  the grant of its 0.2 form: `env:VAR_NAME` and `args` for
+  `wasi:cli/environment`, the stdio grants for stdin, stdout, stderr and the
+  terminals, `fs:ro:` / `fs:rw:` preopens for `wasi:filesystem`, `tcp` / `udp`
+  with a policy (or `network` / `sockets`) for `wasi:sockets`, and `http` with
+  a policy for wasi:http 0.3. Clocks, random and `exit` stay linked for every
+  guest, as in 0.2. The table is in `executor/wasm/p3.rs`; a build fails if a
+  later wasmtime links an interface the table has no gate for.
+  - Fix: under `tcp` / `udp`, a WASI 0.3 name lookup now goes through
+    `EgressPolicy::authorize_dns` and resolve-and-pin (FIDIUS-I-0034), like a
+    0.2 one. Before, wasmtime's own 0.3 lookup ran unchecked, and a dial by
+    name reached the policy as `host: None`.
+  - wasi:http 0.3 requests use the same `authorize`, response hook, single
+    retry and guest timeouts as 0.2. A WASI 0.3 request whose body is not
+    finished before the response, which includes a GET with no body, is not
+    replayable: the policy gets `retry_available: false` (open question on
+    FIDIUS-T-0213).
+  - `EgressPolicy` is unchanged.
 
 - **A WASM guest can depend on the `fidius` facade (FIDIUS-T-0219).** The
   host-only `package` module of `fidius-core`, and its dependencies (`toml`,

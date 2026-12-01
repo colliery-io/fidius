@@ -33,6 +33,9 @@
 //! The shadow is installed only under the same two-key condition that enables
 //! name lookup at all (a `tcp`/`udp` grant AND an embedder policy); otherwise
 //! upstream's implementation stands untouched.
+//!
+//! The WASI 0.3 form (`wasi:sockets/ip-name-lookup@0.3.0`) has its own shadow
+//! in `wasm/p3.rs` (FIDIUS-T-0213), with the same steps, pins and resolver.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, ToSocketAddrs};
@@ -109,7 +112,7 @@ pub(crate) struct PinState {
 impl PinState {
     /// Record one completed resolution of `name` (already lowercased) to
     /// `ips` (already canonicalized), applying replace-on-re-resolve.
-    fn record(&mut self, name: &str, ips: &[IpAddr]) {
+    pub(crate) fn record(&mut self, name: &str, ips: &[IpAddr]) {
         if let Some(old) = self.by_name.remove(name) {
             for ip in old {
                 // Unpin only if the reverse entry still points at this name —
