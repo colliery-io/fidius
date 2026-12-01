@@ -978,6 +978,16 @@ fn uses_wasi_p3(
         })
 }
 
+/// Every WASI 0.3 interface a guest can import on this host, each with the
+/// name of the grant that gates it (FIDIUS-T-0213): `baseline` (always linked,
+/// as in WASI 0.2), `env`, `stdio`, `fs`, `sockets` or `http`. For tests and
+/// audits.
+#[cfg(feature = "wasi-p3")]
+#[doc(hidden)]
+pub fn wasi_p3_linked_interfaces() -> Vec<(&'static str, &'static str)> {
+    p3::linked_interfaces()
+}
+
 /// A method on the WASM interface, in declaration (vtable) order.
 #[derive(Debug, Clone)]
 pub struct WasmMethod {
@@ -1249,9 +1259,15 @@ impl WasmComponentExecutor {
         // non-granted guests are byte-identical to pre-0034 behavior.
         let sockets_enabled = capabilities.iter().any(|c| c == "tcp" || c == "udp");
         // WASI 0.3 beside 0.2 (FIDIUS-T-0212, FIDIUS-A-0012 section 5), under
-        // the `wasi-p3` feature; wasi:http 0.3 under the same two-key gate.
+        // the `wasi-p3` feature, with the same gates (FIDIUS-T-0213): wasi:http
+        // 0.3 under the same two-key gate, and the 0.3 name lookup shadowed
+        // under the same condition as the 0.2 one below.
         #[cfg(feature = "wasi-p3")]
-        p3::add_to_linker(&mut linker, http_enabled)?;
+        p3::add_to_linker(
+            &mut linker,
+            http_enabled,
+            sockets_enabled && egress.is_some(),
+        )?;
         if sockets_enabled && egress.is_some() {
             linker.allow_shadowing(true);
             ip_name_lookup::add_to_linker::<HostState, FidiusNameLookup>(
