@@ -17,6 +17,41 @@
   (report-only); a short run is a test in CI. See
   `docs/src/content/docs/how-to/soak-test.md` (FIDIUS-T-0218).
 
+### Changed
+
+- **wasmtime 51 (was 46).** `wasmtime`, `wasmtime-wasi`, `wasmtime-wasi-io`
+  and `wasmtime-wasi-http` move together to 51, for WASI 0.3 (FIDIUS-A-0012,
+  FIDIUS-T-0206). **The `wasm` feature of `fidius-host` now needs Rust 1.97
+  or later** (wasmtime 51's minimum). No guest-facing change: the guest's
+  wasi:http pin stays at 0.2.6, and every existing WASM plugin loads
+  unchanged. `ABI_VERSION` is unchanged.
+- **Ported to the wasmtime 51 API, same behaviour:**
+  - the egress hook, the response hook's single retry and its body tee use
+    wasi-http's new `WasiHttpHooks::send_request`. `authorize` and the tee
+    priming still run at dispatch time. The guest's timeouts apply per
+    attempt, as before.
+  - `fs:ro` / `fs:rw` preopens use `FsPerms::ReadOnly` / `ReadWrite`.
+- **Resolve-and-pin keeps working on 51.** Wasmtime 51's
+  `ResolveAddressStream` cannot be built outside wasmtime-wasi, so fidius's
+  shadowed `wasi:sockets/ip-name-lookup` now has its own binding and resource
+  type. The binding uses a copy of wasmtime-wasi's WASI 0.2.12 WIT
+  (`crates/fidius-host/wit/name-lookup-shadow`). Re-copy it on each wasmtime
+  bump.
+- **Socket checks on wasmtime 51.** Wasmtime 51 changed which socket uses it
+  checks. fidius maps them so that the behaviour does not change:
+  - a UDP send (connect or datagram) goes to `authorize_udp`, as before;
+  - a received datagram is allowed under a `udp` grant, as before (51 adds
+    this check);
+  - the implicit bind of an outbound TCP connect, on the wildcard address
+    with port 0, is allowed under a `tcp` grant;
+  - an explicit bind, listen and accept stay denied.
+
+### Fixed
+
+- `cargo clippy -p fidius-host --features wasm -- -D warnings` passes again
+  (`type_complexity` on `set_resolver`, which now takes the existing
+  `Resolver` alias).
+
 ## 0.5.10 — host crates pass clippy with the interface macro (FIDIUS-T-0204)
 
 ### Changed

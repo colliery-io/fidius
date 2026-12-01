@@ -39,15 +39,56 @@ use std::net::{IpAddr, ToSocketAddrs};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
+pub(crate) use shadow::wasi::sockets::ip_name_lookup;
+use shadow::wasi::sockets::ip_name_lookup::{Host, HostResolveAddressStream};
 use wasmtime::component::{HasData, Resource};
-use wasmtime_wasi::p2::bindings::sockets::ip_name_lookup::{
-    Host, HostResolveAddressStream, ResolveAddressStream,
-};
 use wasmtime_wasi::p2::bindings::sockets::network::{self, ErrorCode, IpAddress, Network};
 use wasmtime_wasi::p2::SocketError;
+use wasmtime_wasi::runtime::AbortOnDropJoinHandle;
 use wasmtime_wasi::runtime::{poll_noop, spawn_blocking};
 use wasmtime_wasi::ResourceTable;
-use wasmtime_wasi_io::poll::{subscribe, DynPollable};
+use wasmtime_wasi_io::poll::{subscribe, DynPollable, Pollable};
+
+/// fidius's own binding of `wasi:sockets/ip-name-lookup` (FIDIUS-T-0206).
+///
+/// Up to wasmtime 46, the shadow built wasmtime's own `ResolveAddressStream`.
+/// From wasmtime 51 that type cannot be built outside wasmtime-wasi, so the
+/// shadow has its own resource type. `network`, `error` and `poll` stay
+/// wasmtime's types, so a `network` handle and a `pollable` from the rest of
+/// WASI work with this interface. Sync, like the rest of fidius's WASI linker.
+mod shadow {
+    wasmtime::component::bindgen!({
+        path: "wit/name-lookup-shadow",
+        world: "fidius:name-lookup-shadow/shadow",
+        imports: { default: trappable },
+        require_store_data_send: true,
+        with: {
+            "wasi:io/error": wasmtime_wasi_io::bindings::wasi::io::error,
+            "wasi:io/poll": wasmtime_wasi_io::bindings::wasi::io::poll,
+            "wasi:sockets/network": wasmtime_wasi::p2::bindings::sockets::network,
+            "wasi:sockets/ip-name-lookup.resolve-address-stream": super::ResolveAddressStream,
+        },
+        trappable_error_type: {
+            "wasi:sockets/network.error-code" => wasmtime_wasi::p2::SocketError,
+        },
+    });
+}
+
+/// The `resolve-address-stream` resource of the shadow: a lookup that is
+/// running, or its result.
+pub enum ResolveAddressStream {
+    Waiting(AbortOnDropJoinHandle<Result<Vec<IpAddress>, SocketError>>),
+    Done(Result<std::vec::IntoIter<IpAddress>, SocketError>),
+}
+
+#[wasmtime_wasi_io::async_trait]
+impl Pollable for ResolveAddressStream {
+    async fn ready(&mut self) {
+        if let ResolveAddressStream::Waiting(future) = self {
+            *self = ResolveAddressStream::Done(future.await.map(|v| v.into_iter()));
+        }
+    }
+}
 
 use super::wasm::EgressPolicy;
 
@@ -209,8 +250,8 @@ impl Host for NameLookupView<'_> {
     }
 }
 
-// Mirrors upstream's stream methods exactly — the resource type IS upstream's
-// `ResolveAddressStream`, so pollable semantics (subscribe/ready) come with it.
+// Mirrors upstream's stream methods; `subscribe` uses the `Pollable` impl of
+// fidius's own `ResolveAddressStream` above.
 impl HostResolveAddressStream for NameLookupView<'_> {
     fn resolve_next_address(
         &mut self,
