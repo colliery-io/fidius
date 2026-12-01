@@ -43,8 +43,7 @@
   `fidius-host`, off by default. The capability grants cover the WASI 0.3
   interfaces (FIDIUS-T-0213, next entry). Wasmtime 51 marks its `p3` modules,
   which this feature uses, experimental and not semver-stable. The `wasi-p3`
-  feature of the `fidius` facade does not turn this one on: a host adds
-  `fidius-host` with `wasi-p3` itself.
+  feature of the `fidius` facade turns this one on when `host` is on too.
   - One engine and one linker serve both: WASI 0.3 is linked beside 0.2, so
     every WASI 0.2 component loads and runs as before. wasi:http 0.3 is
     linked only under the same two keys as 0.2 (the `http` capability and an

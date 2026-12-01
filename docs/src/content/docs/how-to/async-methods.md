@@ -189,8 +189,8 @@ Rules:
 - WASI 0.3 is pinned at 0.3.0 (`wasip3 = "=0.9.0"` in fidius-guest), the
   version the host's wasmtime 51 provides.
 
-To load a WASI 0.3 component, the host needs `fidius-host` with its `wasi-p3`
-feature. The `wasi-p3` feature of the `fidius` facade does not turn it on.
+To load a WASI 0.3 component, the host needs the `wasi-p3` feature: on
+`fidius` together with `host`, or on `fidius-host`.
 
 `examples/examples/09_async_calls.rs` builds one async plugin as a native
 library and as a WASI 0.3 component, and calls both. To run it, use this

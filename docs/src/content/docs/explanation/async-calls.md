@@ -114,7 +114,8 @@ A guest built for `wasm32-wasip3` exports each `async fn` as an
 `async func` (see [Async methods](../../how-to/async-methods/)). The host
 calls it through wasmtime's concurrent call API. While the guest awaits, for
 example on a wasi:http 0.3 request, no host thread waits. A host that loads
-WASI 0.3 components needs the `wasi-p3` feature of `fidius-host`.
+WASI 0.3 components needs the `wasi-p3` feature: on `fidius` with `host`, or
+on `fidius-host`.
 
 ### WASM: WASI 0.2
 
@@ -204,13 +205,13 @@ let host = fidius::PluginHost::builder()
 | `fidius` with `host` and `async` | `PluginHandle::call_method_async`, `async_workers`, and the `<method>_async` client forms |
 | `fidius` with `async` (plugin crate) | the plugin's tokio runtime, the async entry points, `fidius_set_async_workers` |
 | `fidius` with `wasm` | the WASM backend (WASI 0.2) |
-| `fidius-host` with `wasi-p3` | WASI 0.3 components and their async exports, beside WASI 0.2 |
+| `fidius-host` with `wasi-p3`, or `fidius` with `host` and `wasi-p3` | WASI 0.3 components and their async exports, beside WASI 0.2 |
 | `fidius` with `wasi-p3` (guest crate) | `async fn` as a WASI 0.3 async export, and the `fidius::http::p3` client |
 
-The `wasi-p3` feature of the `fidius` facade is for guests. It does not turn
-on WASI 0.3 in `fidius-host`: a host adds `fidius-host` with `wasi-p3` as a
-dependency of its own. Without it, a WASI 0.3 component fails to load with an
-error that names the feature. Wasmtime marks its WASI 0.3 (`p3`) modules
+The `wasi-p3` feature of the `fidius` facade works on both sides: in a guest
+crate it builds async exports; with `host` it also turns on WASI 0.3 in
+`fidius-host`. Without it, a WASI 0.3 component fails to load with an error
+that names the feature. Wasmtime marks its WASI 0.3 (`p3`) modules
 experimental and not semver-stable; fidius keeps every use of them in one
 module.
 
