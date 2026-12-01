@@ -92,7 +92,9 @@ is retained; subsequent method calls dispatch on it without re-sending config.
   WASM instance runs one call at a time; a second call waits. If an async call is
   cancelled (its future dropped), the store is dropped with it, and the next call
   builds the instance again from the saved config: in-memory state is lost. See
-  [Cancel](../wasm-capabilities/#cancel-a-dropped-call-drops-its-store).
+  [Cancel](../wasm-capabilities/#cancel-a-dropped-call-drops-its-store) and
+  [Async Calls](../async-calls/). A configured **cdylib** instance has no such
+  limit: async calls on it run at the same time.
 - **Python** — the plugin module exports `__fidius_configure__(config) -> instance`;
   the host binds methods on the returned object instead of module-level functions.
 

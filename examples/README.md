@@ -16,9 +16,10 @@ No artifact building, no toolchain: `cargo run -p fidius-examples --example <nam
 | `06_bidi_transform` | **Bidirectional** streaming — the host produces an input stream, the plugin consumes it and produces a transformed output stream, pulled lazily (ADR-0010). |
 | `07_client_streaming` | **Client-streaming** — the host produces a stream the plugin pulls and reduces (lazy producer; unbounded input, bounded memory). |
 | `08_host_functions` | **Host functions** — the plugin calls back into the host mid-execution (`#[host_interface]`): release/reclaim a host-owned slot, the reentrant host → plugin → host path. |
+| `09_async_calls` | **Async calls** — one async plugin built as a native library and as a WASI 0.3 component; `call_method_async` with a time limit, cancel on drop, many calls in flight. Builds `async-plugin/`. Both halves: `cargo +1.100.0 run -p fidius-examples --features wasi-p3 --example 09_async_calls` (Rust 1.100+, target `wasm32-wasip3`); without the feature, the native half only. |
 
-These use the **in-process** cdylib path (the plugin is linked into the example
-binary) so they're self-contained. The same host API loads dylib / WASM / Python
+Examples 01 to 08 use the **in-process** cdylib path (the plugin is linked into the example
+binary) so they're self-contained; 09 builds its plugin with cargo. The same host API loads dylib / WASM / Python
 packages — see `PluginHost::load`, `load_wasm`, `load_python` (and their
 `*_configured` / `*_with_egress` variants), exercised end-to-end in
 `crates/fidius-host/tests/` and walked through in `docs/`.

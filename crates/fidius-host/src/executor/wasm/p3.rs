@@ -48,9 +48,10 @@
 //! `WasiHttpHooks::send_request` as 0.2, so `EgressHooks` (authorize, response
 //! hook, single retry, timeouts from the guest's `request-options`) is shared.
 //! One difference: a 0.3 guest's body is piped in by the store after
-//! dispatch, so a body not finished before the response, which includes a
-//! GET with no body, is not replayable and the policy gets
-//! `retry_available: false` (open question, FIDIUS-T-0213 note n-2).
+//! dispatch. So for a policy that observes responses, the dispatch waits up
+//! to 50 ms (`BODY_SETTLE_LIMIT`) for the body to finish: a GET with no body
+//! is then replayable, as on 0.2. A body still streaming after the wait is
+//! not, and the policy gets `retry_available: false` (FIDIUS-T-0213 note n-5).
 //!
 //! [`wasi_gate`] and [`http_gate`] match wasmtime's own lists of the
 //! interfaces it links, with no wildcard arm: an interface a later wasmtime

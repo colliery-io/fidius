@@ -1,14 +1,26 @@
 # Runnable host-side composition examples (`cargo run -p fidius-examples --example <name>`).
 # Each example is a self-contained host program: it defines an interface + an
 # in-process plugin and drives it through the PluginHost/PluginHandle API.
+# `09_async_calls` builds a separate plugin crate (`async-plugin/`) instead.
 [package]
 name = "fidius-examples"
 version = "0.5.0"
 edition = "2021"
 publish = false
 
+[features]
+default = ["host"]
+# The typed client that `#[plugin_interface]` generates (`<Trait>Client`) is
+# behind the `host` feature of the crate that holds the interface.
+host = []
+# The WASM half of `09_async_calls`: load a WASI 0.3 component. Needs Rust
+# 1.100 or later and the `wasm32-wasip3` target.
+wasi-p3 = ["fidius/wasm", "dep:fidius-host", "fidius-host?/wasi-p3"]
+
 [dependencies]
 fidius = { path = "../crates/fidius", features = ["streaming", "async"] }
+# Only for its `wasi-p3` feature: the facade does not forward it to fidius-host.
+fidius-host = { path = "../crates/fidius-host", optional = true }
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 futures = "0.3"
