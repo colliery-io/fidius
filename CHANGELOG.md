@@ -70,6 +70,27 @@
 
 ### Changed
 
+- **Epoch interruption on every WASM guest call (FIDIUS-T-0210,
+  FIDIUS-A-0012 section 4).** A guest that loops without awaiting now
+  yields to the host's runtime every 10 ms, so a host timeout around an
+  async call fires, and dropping the call frees the thread.
+  - One wasmtime `Engine` for the process (was one per executor), with
+    epoch interruption on, and one ticker thread that advances its epoch
+    every 10 ms. `validate_component` and `precompile_component` use the
+    same engine.
+  - WASI 0.2 and wasi:http 0.2 are linked with wasmtime's async linkers;
+    every guest call goes through wasmtime's async call API.
+  - New `WasmComponentExecutor::call_async`: the future of a value call. The
+    sync calls (`call`, `call_raw`, `configure`, `interface_hash`,
+    client-streaming) block on it. Inside a multi-thread tokio runtime they
+    use `block_in_place`; inside a current-thread runtime they run on a
+    scoped thread.
+  - Fidius adds no timeout. A sync call to a guest that loops for ever does
+    not return, as before.
+  - A `.cwasm` packed by an older fidius was compiled without epoch checks,
+    so wasmtime refuses it and the loader JIT-compiles the component (the
+    existing fallback). Pack again with `--precompile` to get the AOT load
+    back.
 - **A plugin's async runtime now has 1 worker by default (was one per
   core)** (FIDIUS-T-0209). Async work is mostly I/O-bound, and each native
   plugin has its own runtime: ten plugins on 16 cores had 160 worker threads.

@@ -25,6 +25,11 @@ wasm = [
     "dep:bytes",
     "dep:http-body",
     "dep:http-body-util",
+    # The sync calls block on the async guest call (FIDIUS-T-0210):
+    # `block_in_place` inside a multi-thread runtime. wasmtime-wasi already
+    # depends on tokio with these features, so this adds no new tree.
+    "dep:tokio",
+    "tokio/rt-multi-thread",
 ]
 # Server-streaming plugin calls (FIDIUS-I-0026): the async `StreamExecutor`
 # seam + `ChunkStream` pull handle. Default-off and purely additive — unary
