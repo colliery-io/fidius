@@ -14,6 +14,9 @@
 
 // Host-only modules (archive/compression/filesystem, inventory collection).
 pub mod host_registry;
+/// Host-only: package manifests and archives. Not built for wasm targets
+/// (FIDIUS-T-0219).
+#[cfg(not(target_family = "wasm"))]
 pub mod package;
 pub mod registry;
 

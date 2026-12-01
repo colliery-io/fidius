@@ -20,12 +20,17 @@ bincode = { workspace = true }
 thiserror = { workspace = true }
 inventory = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "macros"], optional = true }
+tracing = { workspace = true }
+
+# Host-only: the `package` module (manifests, digests, .fid archives). Not on
+# wasm targets, so a WASM guest can depend on fidius (bzip2's C build does not
+# cross-compile; FIDIUS-T-0219).
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 toml = { workspace = true }
 sha2 = { workspace = true }
 tar = { workspace = true }
 bzip2 = { workspace = true }
 tempfile = { workspace = true }
-tracing = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

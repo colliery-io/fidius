@@ -89,9 +89,19 @@ trait source is the same as for a native plugin. This needs:
 
 - Rust 1.100 or later with target `wasm32-wasip3`
   (`rustup target add wasm32-wasip3`);
-- the `wasi-p3` feature of `fidius-macro` and of `fidius-guest` (off by
-  default);
+- the `wasi-p3` feature (off by default), on the `fidius` facade, or on
+  `fidius-macro` and `fidius-guest`;
 - `wit-bindgen = "0.62"` in the guest crate.
+
+Use the facade:
+
+```toml
+[dependencies]
+fidius = { version = "0.5", features = ["wasi-p3"] }
+wit-bindgen = "0.62"
+```
+
+Or the two guest crates:
 
 ```toml
 [dependencies]
@@ -99,6 +109,11 @@ fidius-guest = { version = "0.5", features = ["wasi-p3"] }
 fidius-macro = { version = "0.5", features = ["wasi-p3"] }
 wit-bindgen = "0.62"
 ```
+
+With the facade, the interface uses `crate = "fidius"`, and the client is
+`fidius::http::p3`. The interface hash covers type paths as you write them:
+write each type with the same path in the guest and in the host. For example,
+`fidius::PluginError` and `fidius_guest::PluginError` give different hashes.
 
 Inside an async method, `fidius_guest::http::p3` is the async HTTP client
 (wasi:http 0.3). It takes the same `Request` and gives the same `Response` as

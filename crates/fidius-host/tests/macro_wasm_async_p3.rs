@@ -48,24 +48,33 @@ include!("../../../tests/wasm-fixtures/macro-async-fetcher/src/interface.rs");
 
 const IFACE: &str = "fidius:async-fetcher/async-fetcher@0.1.0";
 
-/// Build the fixture for `wasm32-wasip3` once.
-fn component_bytes() -> &'static [u8] {
-    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
-    BYTES.get_or_init(|| {
+/// Build a fixture for `wasm32-wasip3` once.
+fn fixture_bytes(cell: &'static OnceLock<Vec<u8>>, dir: &str, artifact: &str) -> &'static [u8] {
+    cell.get_or_init(|| {
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/wasm-fixtures/macro-async-fetcher");
+            .join("../../tests/wasm-fixtures")
+            .join(dir);
         let status = Command::new("cargo")
             .args(["build", "--target", "wasm32-wasip3", "--release"])
             .current_dir(&fixture)
             .status()
             .expect("run `cargo build --target wasm32-wasip3`");
-        assert!(
-            status.success(),
-            "macro-async-fetcher wasm32-wasip3 build failed"
-        );
-        let art = fixture.join("target/wasm32-wasip3/release/macro_async_fetcher.wasm");
+        assert!(status.success(), "{dir} wasm32-wasip3 build failed");
+        let art = fixture.join("target/wasm32-wasip3/release").join(artifact);
         std::fs::read(&art).unwrap_or_else(|e| panic!("read {}: {e}", art.display()))
     })
+}
+
+/// The guest built with `fidius-guest` and `fidius-macro`.
+fn component_bytes() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    fixture_bytes(&BYTES, "macro-async-fetcher", "macro_async_fetcher.wasm")
+}
+
+/// The same guest built against the `fidius` facade only (FIDIUS-T-0219).
+fn facade_bytes() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    fixture_bytes(&BYTES, "facade-async-fetcher", "facade_async_fetcher.wasm")
 }
 
 struct Host {
@@ -98,12 +107,20 @@ fn engine() -> Engine {
 }
 
 fn component(engine: &Engine) -> Component {
-    Component::new(engine, component_bytes()).expect("the fixture is a component")
+    component_from(engine, component_bytes())
+}
+
+fn component_from(engine: &Engine, bytes: &[u8]) -> Component {
+    Component::new(engine, bytes).expect("the fixture is a component")
 }
 
 /// Instantiate on a linker with WASI 0.3 and wasi:http 0.3 (and 0.2, which a
 /// std guest may still import).
 async fn instantiate(engine: &Engine) -> (Store<Host>, Instance) {
+    instantiate_bytes(engine, component_bytes()).await
+}
+
+async fn instantiate_bytes(engine: &Engine, bytes: &[u8]) -> (Store<Host>, Instance) {
     let mut linker = Linker::<Host>::new(engine);
     wasmtime_wasi::p2::add_to_linker_async(&mut linker).unwrap();
     wasmtime_wasi::p3::add_to_linker(&mut linker).unwrap();
@@ -118,7 +135,7 @@ async fn instantiate(engine: &Engine) -> (Store<Host>, Instance) {
         },
     );
     let inst = linker
-        .instantiate_async(&mut store, &component(engine))
+        .instantiate_async(&mut store, &component_from(engine, bytes))
         .await
         .expect("instantiate the WASI 0.3 guest");
     (store, inst)
@@ -272,4 +289,62 @@ async fn sync_method_and_interface_hash_in_a_mixed_guest() {
         call(&mut store, hash, vec![]).await,
         Val::U64(__fidius_AsyncFetcher::AsyncFetcher_INTERFACE_HASH)
     );
+}
+
+/// The export names of the interface, with whether each is `async func`.
+fn interface_funcs(engine: &Engine, c: &Component) -> Vec<(String, bool)> {
+    let mut funcs = Vec::new();
+    for (name, item) in c.component_type().exports(engine) {
+        if let (IFACE, ComponentItem::ComponentInstance(i)) = (name, item.ty) {
+            for (f, item) in i.exports(engine) {
+                if let ComponentItem::ComponentFunc(ty) = item.ty {
+                    funcs.push((f.to_string(), ty.async_()));
+                }
+            }
+        }
+    }
+    funcs.sort();
+    funcs
+}
+
+#[test]
+fn a_guest_built_against_the_facade_exports_the_same_async_interface() {
+    let engine = engine();
+    let facade = interface_funcs(&engine, &component_from(&engine, facade_bytes()));
+    let direct = interface_funcs(&engine, &component(&engine));
+    assert_eq!(facade, direct);
+    assert!(facade.contains(&("fetch".to_string(), true)));
+}
+
+/// The facade fixture's interface, as a host declares it with the same
+/// spelling. The interface hash covers type paths as written, so
+/// `fidius::PluginError` and `fidius_guest::PluginError` hash differently;
+/// a host must spell types as its guests do.
+mod facade_shape {
+    #![allow(async_fn_in_trait, dead_code)]
+    use fidius_core as fidius;
+
+    #[fidius_macro::plugin_interface(version = 1, buffer = PluginAllocated, crate = "fidius_core")]
+    pub trait AsyncFetcher: Send + Sync {
+        async fn fetch(&self, url: String) -> String;
+        async fn status(&self, url: String) -> Result<u16, fidius::PluginError>;
+        fn name(&self) -> String;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_built_against_the_facade_has_its_interface_hash_and_awaits_wasi_http_p3() {
+    let engine = engine();
+    let (mut store, facade) = instantiate_bytes(&engine, facade_bytes()).await;
+    let h = func(&mut store, &facade, "fidius-interface-hash");
+    let got = call(&mut store, h, vec![]).await;
+    assert_eq!(
+        got,
+        Val::U64(facade_shape::__fidius_AsyncFetcher::AsyncFetcher_INTERFACE_HASH)
+    );
+
+    let url = mock_http(1, "hello through the facade");
+    let fetch = func(&mut store, &facade, "fetch");
+    let got = call(&mut store, fetch, vec![Val::String(url)]).await;
+    assert_eq!(got, Val::String("hello through the facade".into()));
 }

@@ -6,6 +6,14 @@
 
 ### Added
 
+- **A WASM guest can depend on the `fidius` facade (FIDIUS-T-0219).** The
+  host-only `package` module of `fidius-core`, and its dependencies (`toml`,
+  `sha2`, `tar`, `bzip2`, `tempfile`), are now native-only. The `bzip2` C
+  build did not cross-compile, so before this no wasm build of `fidius`
+  worked, for WASI 0.2 or 0.3. A guest can now use `fidius` (with
+  `crate = "fidius"`) for `wasm32-wasip2`, and `fidius` with `wasi-p3` for
+  `wasm32-wasip3`. Native builds are unchanged.
+
 - **Worker count of a plugin's async runtime (FIDIUS-T-0209).** A host sets
   it at load with `PluginHostBuilder::async_workers(n)`, through the new
   optional `fidius_set_async_workers` export. A plugin author sets a default

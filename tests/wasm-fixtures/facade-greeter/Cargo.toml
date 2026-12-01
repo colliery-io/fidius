@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "facade-greeter"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+host = []
+
+[dependencies]
+# Only the facade (FIDIUS-T-0219).
+fidius = { path = "../../../crates/fidius" }
+wit-bindgen = "0.44"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
