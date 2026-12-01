@@ -209,8 +209,9 @@ cargo +1.100.0 run -p fidius-examples --features wasi-p3 --example 09_async_call
   await, or a blocking call, runs on until it returns.
 - The impl type must be `Sync`: the task of an async call holds a reference
   to it.
-- Tasks that your method spawns run on the plugin runtime, `FIDIUS_RUNTIME`.
-  A cancel of the call does not stop them.
+- Tasks that your method spawns run on the plugin runtime
+  (`fidius::async_runtime::handle()`). A cancel of the call does not stop
+  them. They stop when the host unloads the plugin.
 - A WASM guest loses its in-memory state when a call is cancelled. Pass
   state in and out through the calls.
 
