@@ -1,0 +1,18 @@
+[package]
+name = "test-plugin-contract"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+host = []
+wasm = []
+
+[dependencies]
+# The shared trait source names its fidius crate `fidius_guest`.
+fidius_guest = { package = "fidius", path = "../../crates/fidius", features = ["async"] }
+fidius-macro = { path = "../../crates/fidius-macro" }
+tokio = { version = "1", features = ["time"] }

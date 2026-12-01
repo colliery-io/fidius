@@ -48,20 +48,19 @@ use crate::types::PluginInfo;
 
 /// The execution backend behind a [`PluginHandle`].
 ///
-/// One variant per runtime. The WASM variant lands in Phase 2.
-// One `Backend` per handle, so the size difference between variants (a
-// shared cdylib executor against an inline WASM one) costs nothing.
-#[allow(clippy::large_enum_variant)]
+/// One variant per runtime. Each executor is shared (`Arc`), so that
+/// [`PluginHandle::call_method_async`] can give a `'static` future that owns
+/// its executor (FIDIUS-T-0215).
 enum Backend {
     Cdylib(Arc<CdylibExecutor>),
     /// `.py` package via `fidius-python`'s embedded interpreter. Only present
     /// when the `python` feature is enabled.
     #[cfg(feature = "python")]
-    Python(Pyo3Executor),
+    Python(Arc<Pyo3Executor>),
     /// `.wasm` component via wasmtime. Only present when the `wasm` feature is
     /// enabled.
     #[cfg(feature = "wasm")]
-    Wasm(WasmComponentExecutor),
+    Wasm(Arc<WasmComponentExecutor>),
 }
 
 /// A handle to a loaded plugin, ready for calling methods.
@@ -148,7 +147,7 @@ impl PluginHandle {
     #[cfg(feature = "python")]
     pub fn from_python(py: fidius_python::PythonPluginHandle, info: PluginInfo) -> Self {
         Self {
-            backend: Backend::Python(Pyo3Executor::new(py, info)),
+            backend: Backend::Python(Arc::new(Pyo3Executor::new(py, info))),
         }
     }
 
@@ -157,7 +156,7 @@ impl PluginHandle {
     #[cfg(feature = "wasm")]
     pub fn from_wasm(executor: WasmComponentExecutor) -> Self {
         Self {
-            backend: Backend::Wasm(executor),
+            backend: Backend::Wasm(Arc::new(executor)),
         }
     }
 
@@ -180,7 +179,7 @@ impl PluginHandle {
             Backend::Python(e) => {
                 let args = fidius_core::to_value(input)
                     .map_err(|err| CallError::Serialization(err.to_string()))?;
-                let out = ValueExecutor::call(e, index, args)?;
+                let out = ValueExecutor::call(&**e, index, args)?;
                 fidius_core::from_value(out)
                     .map_err(|err| CallError::Deserialization(err.to_string()))
             }
@@ -189,7 +188,7 @@ impl PluginHandle {
             Backend::Wasm(e) => {
                 let args = fidius_core::to_value(input)
                     .map_err(|err| CallError::Serialization(err.to_string()))?;
-                let out = ValueExecutor::call(e, index, args)?;
+                let out = ValueExecutor::call(&**e, index, args)?;
                 fidius_core::from_value(out)
                     .map_err(|err| CallError::Deserialization(err.to_string()))
             }
@@ -197,19 +196,27 @@ impl PluginHandle {
     }
 
     /// Call a plugin method as a future the host awaits on its own tokio
-    /// runtime (FIDIUS-A-0012).
+    /// runtime (FIDIUS-A-0012 sections 1 and 7). Works on every backend; the
+    /// sync [`Self::call_method`] does not change.
     ///
-    /// For a native (cdylib) plugin: a method with an async entry point holds
-    /// no host thread while the plugin awaits, and dropping the future
-    /// cancels the call at its next await point. A sync method, or a plugin
-    /// built before the entry points existed, runs on a blocking thread and
-    /// cannot be cancelled. See [`CdylibExecutor::call_method_async`].
+    /// The future is `Send` and owns what it needs (`'static`): a host can
+    /// spawn it. Fidius has no timeout of its own: wrap the future in
+    /// `tokio::time::timeout`; dropping it is the cancel. What a cancel does
+    /// depends on the backend:
     ///
-    /// Python and WASM plugins are not wired yet (FIDIUS-T-0215): they give
-    /// `CallError::Backend`.
+    /// | Backend | Path | Cancel on drop |
+    /// |---|---|---|
+    /// | Native, method with an async entry point | the plugin's own runtime; no host thread held while it awaits | yes, at the plugin's next await point |
+    /// | Native, sync method or a plugin built before 0.5.11 | the sync call on a blocking thread | no: the call runs to its end |
+    /// | WASM, WASI 0.3 `async func` export | wasmtime's concurrent call; no host thread held while the guest awaits | yes: the call's store is dropped |
+    /// | WASM, WASI 0.2 (sync) export | wasmtime's async call; host I/O is async, guest code yields at each epoch tick | yes: the call's store is dropped |
+    /// | Python | the sync call on a blocking thread | no: the call runs to its end |
     ///
-    /// The future owns what it needs (`'static`): a host can spawn it.
-    /// No built-in timeout: wrap the future in `tokio::time::timeout`.
+    /// On a configured WASM instance, one call runs at a time, and a dropped
+    /// call drops the instance's store: the next call builds it again from
+    /// its saved config, so in-memory state is lost (FIDIUS-A-0012 section
+    /// 4). See [`WasmComponentExecutor::call_async`] and
+    /// [`CdylibExecutor::call_method_async`].
     #[cfg(feature = "async")]
     pub fn call_method_async<I, O>(
         &self,
@@ -222,16 +229,35 @@ impl PluginHandle {
     {
         match &self.backend {
             Backend::Cdylib(e) => Box::pin(e.call_method_async(index, input)),
-            #[allow(unreachable_patterns)]
-            _ => {
-                let runtime = format!("{:?}", self.info().runtime).to_lowercase();
+            // WASM: the async guest call; the future owns the executor.
+            #[cfg(feature = "wasm")]
+            Backend::Wasm(e) => {
+                let args = fidius_core::to_value(input)
+                    .map_err(|err| CallError::Serialization(err.to_string()));
+                let e = Arc::clone(e);
                 Box::pin(async move {
-                    Err(CallError::Backend {
-                        runtime,
-                        message:
-                            "call_method_async is not wired for this runtime yet (FIDIUS-T-0215)"
-                                .into(),
-                    })
+                    let out = e.call_async(index, args?).await?;
+                    fidius_core::from_value(out)
+                        .map_err(|err| CallError::Deserialization(err.to_string()))
+                })
+            }
+            // Python: methods stay sync (FIDIUS-A-0012 section 6). The sync
+            // call runs on a blocking thread; no real cancel.
+            #[cfg(feature = "python")]
+            Backend::Python(e) => {
+                let args = fidius_core::to_value(input)
+                    .map_err(|err| CallError::Serialization(err.to_string()));
+                let e = Arc::clone(e);
+                Box::pin(async move {
+                    let args = args?;
+                    let out =
+                        tokio::task::spawn_blocking(move || ValueExecutor::call(&*e, index, args))
+                            .await
+                            .unwrap_or_else(|err| {
+                                Err(CallError::Panic(format!("blocking call failed: {err}")))
+                            })?;
+                    fidius_core::from_value(out)
+                        .map_err(|err| CallError::Deserialization(err.to_string()))
                 })
             }
         }
@@ -268,13 +294,13 @@ impl PluginHandle {
             Backend::Python(e) => {
                 let args = fidius_core::to_value(input)
                     .map_err(|err| CallError::Serialization(err.to_string()))?;
-                crate::stream::StreamExecutor::call_streaming(e, index, args).await
+                crate::stream::StreamExecutor::call_streaming(&**e, index, args).await
             }
             #[cfg(feature = "wasm")]
             Backend::Wasm(e) => {
                 let args = fidius_core::to_value(input)
                     .map_err(|err| CallError::Serialization(err.to_string()))?;
-                crate::stream::StreamExecutor::call_streaming(e, index, args).await
+                crate::stream::StreamExecutor::call_streaming(&**e, index, args).await
             }
         }
     }
@@ -331,9 +357,9 @@ impl PluginHandle {
         match &self.backend {
             Backend::Cdylib(e) => e.call_method_raw(index, input),
             #[cfg(feature = "python")]
-            Backend::Python(e) => PluginExecutor::call_raw(e, index, input),
+            Backend::Python(e) => PluginExecutor::call_raw(&**e, index, input),
             #[cfg(feature = "wasm")]
-            Backend::Wasm(e) => PluginExecutor::call_raw(e, index, input),
+            Backend::Wasm(e) => PluginExecutor::call_raw(&**e, index, input),
         }
     }
 
@@ -483,9 +509,9 @@ impl PluginHandle {
         match &self.backend {
             Backend::Cdylib(e) => e.info(),
             #[cfg(feature = "python")]
-            Backend::Python(e) => PluginExecutor::info(e),
+            Backend::Python(e) => PluginExecutor::info(&**e),
             #[cfg(feature = "wasm")]
-            Backend::Wasm(e) => PluginExecutor::info(e),
+            Backend::Wasm(e) => PluginExecutor::info(&**e),
         }
     }
 

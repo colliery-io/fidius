@@ -42,6 +42,12 @@ pub enum Kind {
     NativeAsyncCancelled,
     /// `call_method_async` on a sync method: the blocking fallback.
     NativeAsyncFallback,
+    /// The contract of FIDIUS-A-0012 section 7 on the native fixture:
+    /// `execute` and `poll`, a time limit on one call in four (FIDIUS-T-0215).
+    ContractNative,
+    /// The same contract on the WASI 0.3 fixture.
+    #[cfg(feature = "wasi-p3")]
+    ContractWasm,
     #[cfg(feature = "wasm")]
     WasmEcho,
     #[cfg(feature = "wasm")]
@@ -79,6 +85,9 @@ pub const KINDS: &[(Kind, u32)] = &[
     (Kind::NativeAsyncCall, 10),
     (Kind::NativeAsyncCancelled, 5),
     (Kind::NativeAsyncFallback, 5),
+    (Kind::ContractNative, 8),
+    #[cfg(feature = "wasi-p3")]
+    (Kind::ContractWasm, 8),
     #[cfg(feature = "wasm")]
     (Kind::WasmEcho, 20),
     #[cfg(feature = "wasm")]
@@ -103,6 +112,8 @@ pub const NOT_COVERED: &[&str] = &[
     "WASM load and unload (a component compile per call)",
     #[cfg(not(feature = "wasm"))]
     "WASM backend (build without the `wasm` feature)",
+    #[cfg(not(feature = "wasi-p3"))]
+    "the WASI 0.3 contract (build without the `wasi-p3` feature)",
 ];
 
 impl Kind {
@@ -120,6 +131,9 @@ impl Kind {
             Kind::NativeAsyncCall => "native_async_call",
             Kind::NativeAsyncCancelled => "native_async_cancelled",
             Kind::NativeAsyncFallback => "native_async_fallback",
+            Kind::ContractNative => "contract_native",
+            #[cfg(feature = "wasi-p3")]
+            Kind::ContractWasm => "contract_wasm",
             #[cfg(feature = "wasm")]
             Kind::WasmEcho => "wasm_echo",
             #[cfg(feature = "wasm")]
@@ -218,6 +232,9 @@ impl Kind {
                     .await;
                 expect_value(r, s)
             }
+            Kind::ContractNative => contract(&p.contract_native, rng).await,
+            #[cfg(feature = "wasi-p3")]
+            Kind::ContractWasm => contract(&p.contract_wasm, rng).await,
             #[cfg(feature = "wasm")]
             Kind::WasmEcho => echo(&p.wasm, rng).await,
             #[cfg(feature = "wasm")]
@@ -382,6 +399,35 @@ async fn stream_dropped(h: &Arc<PluginHandle>) -> Result<Outcome, String> {
     }
     drop(s);
     Ok(Outcome::Ok)
+}
+
+/// One call of the contract (FIDIUS-A-0012 section 7), as cloacina's agent
+/// makes it: `call_method_async` on the host's runtime. One call in four has
+/// a time limit shorter than its work, and the drop stops it.
+async fn contract(h: &Arc<PluginHandle>, rng: &mut Rng) -> Result<Outcome, String> {
+    use std::time::Duration;
+    let id = rng.below(1_000_000);
+    match rng.below(4) {
+        0 => {
+            let call = h.call_method_async::<_, String>(METHOD_EXECUTE, &(id, 20u64, false));
+            match tokio::time::timeout(Duration::from_millis(2), call).await {
+                Err(_) => Ok(Outcome::Ok),
+                Ok(r) => expect_value(r, format!("done:{id}")),
+            }
+        }
+        1 => {
+            let cursor = rng.below(1_000_000);
+            let r = h.call_method_async::<_, u64>(METHOD_POLL, &(cursor,)).await;
+            expect_value(r, cursor + 1)
+        }
+        _ => {
+            let ms = rng.below(3) + 1;
+            let r = h
+                .call_method_async::<_, String>(METHOD_EXECUTE, &(id, ms, false))
+                .await;
+            expect_value(r, format!("done:{id}"))
+        }
+    }
 }
 
 /// SplitMix64: small, fast and the same on every platform, so a seed gives

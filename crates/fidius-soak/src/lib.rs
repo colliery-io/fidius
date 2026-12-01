@@ -309,6 +309,8 @@ fn report(cfg: &Config, shared: &Shared, samples: Vec<Sample>, took: Duration) -
             "native",
             #[cfg(feature = "wasm")]
             "wasm",
+            #[cfg(feature = "wasi-p3")]
+            "wasi-p3",
         ],
         calls: kinds.iter().map(|k| k.calls).sum(),
         kinds,

@@ -628,6 +628,35 @@ fn generate_client(ir: &InterfaceIR) -> TokenStream {
                 // Uniform tuple encoding — matches plugin-side shim deserialization
                 // of `(T1, T2, ..., Tn)`. No arg_names → `&()` (unit). One arg →
                 // `&(arg,)` (1-tuple). N args → `&(a, b, c,)`.
+                //
+                // The async form `<method>_async` (FIDIUS-T-0215) calls
+                // `PluginHandle::call_method_async`, which exists only with
+                // `fidius-host`'s `async` feature. The facade expands it only
+                // when its `host` and `async` features are both on, so an
+                // interface crate needs no feature of its own for it.
+                let async_name = format_ident!("{}_async", method_name);
+                let async_doc = format!(
+                    "Async form of [`Self::{method_name}`]: `PluginHandle::call_method_async`. \
+                     The future is `Send + 'static`; dropping it is the cancel where the \
+                     backend has one."
+                );
+                let async_cap_check = if m.optional_since.is_some() {
+                    let cap_bit = ir
+                        .methods
+                        .iter()
+                        .filter(|mm| mm.optional_since.is_some())
+                        .position(|mm| mm.name == m.name)
+                        .unwrap_or(0) as u32;
+                    quote! {
+                        if !self.handle.has_capability(#cap_bit) {
+                            return ::std::boxed::Box::pin(async move {
+                                Err(#crate_path::CallError::NotImplemented { bit: #cap_bit })
+                            });
+                        }
+                    }
+                } else {
+                    quote! {}
+                };
                 quote! {
                     pub fn #method_name(
                         &self,
@@ -635,6 +664,21 @@ fn generate_client(ir: &InterfaceIR) -> TokenStream {
                     ) -> ::std::result::Result<#ret_type, #crate_path::CallError> {
                         #cap_check
                         self.handle.call_method(#index, &(#(#arg_names,)*))
+                    }
+
+                    #crate_path::__fidius_if_host_async! {
+                        #[doc = #async_doc]
+                        pub fn #async_name(
+                            &self,
+                            #(#arg_names: &#arg_types,)*
+                        ) -> ::std::pin::Pin<::std::boxed::Box<
+                            dyn ::std::future::Future<
+                                Output = ::std::result::Result<#ret_type, #crate_path::CallError>,
+                            > + ::std::marker::Send + 'static,
+                        >> {
+                            #async_cap_check
+                            self.handle.call_method_async(#index, &(#(#arg_names,)*))
+                        }
                     }
                 }
             }
