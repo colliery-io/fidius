@@ -88,7 +88,13 @@ is retained; subsequent method calls dispatch on it without re-sending config.
 - **WASM** — the component exports `fidius-configure`; the host instantiates a
   **persistent store**, calls it once to bind config into a guest `OnceLock`, and
   retains the store so methods dispatch on the configured instance. Each configured
-  handle is its own store, so N instances are genuinely independent.
+  handle is its own store, so N instances are genuinely independent. A configured
+  WASM instance runs one call at a time; a second call waits. If an async call is
+  cancelled (its future dropped), the store is dropped with it, and the next call
+  builds the instance again from the saved config: in-memory state is lost. See
+  [Cancel](../wasm-capabilities/#cancel-a-dropped-call-drops-its-store) and
+  [Async Calls](../async-calls/). A configured **cdylib** instance has no such
+  limit: async calls on it run at the same time.
 - **Python** — the plugin module exports `__fidius_configure__(config) -> instance`;
   the host binds methods on the returned object instead of module-level functions.
 

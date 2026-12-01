@@ -274,6 +274,12 @@ type SendResult = Result<(http::Response<WasiBody>, IoFuture), HttpError>;
 
 type SendFuture = Box<dyn std::future::Future<Output = SendResult> + Send>;
 
+/// How long the observing path waits for an unfinished request body before
+/// it dispatches anyway (FIDIUS-T-0213): long enough for a WASI 0.3 guest's
+/// event loop to pipe a short or empty body, short enough that a streaming
+/// upload is barely delayed.
+const BODY_SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_millis(50);
+
 fn denied() -> SendFuture {
     Box::new(async { Err(HttpError::HttpRequestDenied) })
 }
@@ -323,13 +329,15 @@ impl WasiHttpHooks for EgressHooks {
         if policy.authorize(&mut parts).is_err() {
             return denied();
         }
-        // The tee primes here, at dispatch, so a body the guest already
-        // finished is replayable.
-        let (teed, capture) = TeeBody::wrap(body);
+        // The tee primes at dispatch, so a body the guest already finished
+        // is replayable; a body not finished yet (a WASI 0.3 guest's body is
+        // piped after dispatch starts) gets at most `BODY_SETTLE_LIMIT` to
+        // finish (FIDIUS-T-0213, Dylan's decision 2026-12-01).
         let policy = Arc::clone(policy);
-        Box::new(dispatch_observed(
-            policy, original, parts, teed, capture, options,
-        ))
+        Box::new(async move {
+            let (teed, capture) = TeeBody::wrap_settled(body, BODY_SETTLE_LIMIT).await;
+            dispatch_observed(policy, original, parts, teed, capture, options).await
+        })
     }
 }
 
@@ -798,7 +806,7 @@ fn is_blocked_ip(ip: &IpAddr) -> bool {
 /// registers (FIDIUS-A-0005). WASI 0.2 is forward-compatible, so the host is the
 /// **ceiling**: it satisfies any guest on the same `0.2` line up to this patch
 /// (`guest_patch <= host_patch`, enforced by [`wasi_http_incompatibility`]).
-/// wasmtime-wasi-http 46 registers `wasi:http@0.2.12`, which covers both the
+/// wasmtime-wasi-http 51 registers `wasi:http@0.2.12`, which covers both the
 /// `fidius-guest` vendored pin (0.2.6) and the higher versions a newer stable
 /// `wasm32-wasip2` toolchain emits (e.g. 0.2.9 on CI). Bump this to the value
 /// wasmtime-wasi-http provides whenever wasmtime is upgraded.
@@ -978,6 +986,16 @@ fn uses_wasi_p3(
         })
 }
 
+/// Every WASI 0.3 interface a guest can import on this host, each with the
+/// name of the grant that gates it (FIDIUS-T-0213): `baseline` (always linked,
+/// as in WASI 0.2), `env`, `stdio`, `fs`, `sockets` or `http`. For tests and
+/// audits.
+#[cfg(feature = "wasi-p3")]
+#[doc(hidden)]
+pub fn wasi_p3_linked_interfaces() -> Vec<(&'static str, &'static str)> {
+    p3::linked_interfaces()
+}
+
 /// A method on the WASM interface, in declaration (vtable) order.
 #[derive(Debug, Clone)]
 pub struct WasmMethod {
@@ -1014,12 +1032,21 @@ pub struct WasmComponentExecutor {
     /// store (config bound once via the `fidius-configure` export); method calls
     /// dispatch on it instead of a fresh per-call store. `None` = zero-config
     /// (per-call instantiation, the isolation default). An async mutex: a call
-    /// holds it across the awaits of its guest call (FIDIUS-T-0210).
-    configured: Option<tokio::sync::Mutex<ConfiguredStore>>,
+    /// holds it across the awaits of its guest call (FIDIUS-T-0210), so a
+    /// configured instance runs one call at a time and a second call waits
+    /// (FIDIUS-T-0214). The slot is `None` after a call was dropped mid-way
+    /// (its store went with it) or a rebuild failed: the next call builds the
+    /// instance again from [`Self::config_bytes`].
+    configured: Option<tokio::sync::Mutex<Option<ConfiguredStore>>>,
+    /// How many times a configured instance was built again from its saved
+    /// config after a dropped call (FIDIUS-T-0214).
+    rebuilds: std::sync::atomic::AtomicU64,
     /// The config bytes (FIDIUS-A-0006 / CI.3), retained so a *streaming* call can
     /// `fidius-configure` the store it owns for the stream's lifetime (a stream
     /// takes its store by value, so it can't share the unary persistent store — it
-    /// just needs the same config set in its own memory first).
+    /// just needs the same config set in its own memory first), and so a
+    /// configured instance can be built again after a dropped call
+    /// (FIDIUS-T-0214). Kept in host memory as before; never logged.
     config_bytes: Option<Vec<u8>>,
     /// Host-function tables bound to this executor (plugin → host callback
     /// channel, wasm variant), keyed by interface name. Populated by
@@ -1040,6 +1067,49 @@ pub struct WasmComponentExecutor {
 struct ConfiguredStore {
     store: Store<HostState>,
     instance: wasmtime::component::Instance,
+}
+
+/// A configured instance's store, taken out of its slot for one call
+/// (FIDIUS-T-0214, FIDIUS-A-0012 section 4). It holds the slot's lock, so the
+/// instance runs one call at a time.
+///
+/// - The call ends (with a result or an error): [`Self::finish`] puts the
+///   store back.
+/// - The call's future is dropped: the store is dropped with it, before the
+///   lock is released. Wasmtime has no other cancel for a guest task (issue
+///   #11833). The slot stays empty, and the next call builds the instance
+///   again from the saved config. In-memory state is lost.
+/// - A panic unwinds through the call: the store is put back, as before
+///   FIDIUS-T-0214 (the lock does not poison).
+struct CheckedOut<'a> {
+    store: Option<ConfiguredStore>,
+    slot: tokio::sync::MutexGuard<'a, Option<ConfiguredStore>>,
+}
+
+impl CheckedOut<'_> {
+    /// The store and instance for the call.
+    fn parts(&mut self) -> (&mut Store<HostState>, wasmtime::component::Instance) {
+        let cs = self.store.as_mut().expect("checked-out store present");
+        (&mut cs.store, cs.instance)
+    }
+
+    /// The call ended: put the store back for the next call.
+    fn finish(mut self) {
+        *self.slot = self.store.take();
+    }
+}
+
+impl Drop for CheckedOut<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            if let Some(cs) = self.store.take() {
+                *self.slot = Some(cs);
+            }
+        } else {
+            // A dropped call: drop the store here, while the lock is held.
+            drop(self.store.take());
+        }
+    }
 }
 
 impl WasmComponentExecutor {
@@ -1197,9 +1267,15 @@ impl WasmComponentExecutor {
         // non-granted guests are byte-identical to pre-0034 behavior.
         let sockets_enabled = capabilities.iter().any(|c| c == "tcp" || c == "udp");
         // WASI 0.3 beside 0.2 (FIDIUS-T-0212, FIDIUS-A-0012 section 5), under
-        // the `wasi-p3` feature; wasi:http 0.3 under the same two-key gate.
+        // the `wasi-p3` feature, with the same gates (FIDIUS-T-0213): wasi:http
+        // 0.3 under the same two-key gate, and the 0.3 name lookup shadowed
+        // under the same condition as the 0.2 one below.
         #[cfg(feature = "wasi-p3")]
-        p3::add_to_linker(&mut linker, http_enabled)?;
+        p3::add_to_linker(
+            &mut linker,
+            http_enabled,
+            sockets_enabled && egress.is_some(),
+        )?;
         if sockets_enabled && egress.is_some() {
             linker.allow_shadowing(true);
             ip_name_lookup::add_to_linker::<HostState, FidiusNameLookup>(
@@ -1319,6 +1395,7 @@ impl WasmComponentExecutor {
             egress,
             info,
             configured: None,
+            rebuilds: std::sync::atomic::AtomicU64::new(0),
             config_bytes: None,
             host_tables,
             resolver: default_resolver(),
@@ -1392,9 +1469,69 @@ impl WasmComponentExecutor {
             self.call_configure(&mut store, &instance, cfg).await?;
             Ok::<_, CallError>((store, instance))
         })?;
-        self.configured = Some(tokio::sync::Mutex::new(ConfiguredStore { store, instance }));
+        self.configured = Some(tokio::sync::Mutex::new(Some(ConfiguredStore {
+            store,
+            instance,
+        })));
         self.config_bytes = Some(cfg.to_vec());
         Ok(())
+    }
+
+    /// Take the configured instance's store for one call (FIDIUS-T-0214). Waits
+    /// while another call runs on the instance. If the store was dropped with a
+    /// cancelled call, builds the instance again from the saved config first; a
+    /// rebuild that fails is the caller's error, and the next call tries again.
+    async fn check_out<'a>(
+        &'a self,
+        slot: &'a tokio::sync::Mutex<Option<ConfiguredStore>>,
+    ) -> Result<CheckedOut<'a>, CallError> {
+        let mut guard = slot.lock().await;
+        let cs = match guard.take() {
+            Some(cs) => cs,
+            None => self.rebuild().await?,
+        };
+        Ok(CheckedOut {
+            store: Some(cs),
+            slot: guard,
+        })
+    }
+
+    /// Build the configured instance again from its saved config: a fresh
+    /// store (fresh WASI context, hostname pins and resource table) and the
+    /// `fidius-configure` call, as [`Self::configure`] did.
+    async fn rebuild(&self) -> Result<ConfiguredStore, CallError> {
+        let failed = |e: CallError| CallError::Backend {
+            runtime: "wasm".into(),
+            message: format!(
+                "the configured instance could not be built again from its config \
+                 after a cancelled call (the next call tries again): {e}"
+            ),
+        };
+        let cfg = self.config_bytes.as_deref().unwrap_or_default();
+        let (mut store, instance) = self.instantiate().await.map_err(failed)?;
+        self.call_configure(&mut store, &instance, cfg)
+            .await
+            .map_err(failed)?;
+        self.rebuilds
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(ConfiguredStore { store, instance })
+    }
+
+    /// How many times the configured instance was built again from its saved
+    /// config after a cancelled call (FIDIUS-T-0214). For tests and the soak
+    /// harness; not part of the stable API.
+    #[doc(hidden)]
+    pub fn configured_rebuilds(&self) -> u64 {
+        self.rebuilds.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// How many stores of this executor are alive now: per-call stores,
+    /// stream stores and the configured instance's store (FIDIUS-T-0214).
+    /// Each store's state holds one clone of the host-function registry. For
+    /// tests and the soak harness; not part of the stable API.
+    #[doc(hidden)]
+    pub fn live_stores(&self) -> usize {
+        Arc::strong_count(&self.host_tables) - 1
     }
 
     /// Call the guest's `fidius-configure` export with `cfg` on `store`.
@@ -1431,14 +1568,10 @@ impl WasmComponentExecutor {
         let m = self.method(method, false)?.clone();
         self.refuse_streaming_on_wasi_p3(&m)?;
         block_on(async {
-            let mut configured;
+            let mut configured = None;
             let mut fresh;
             let (store, instance) = match &self.configured {
-                Some(cfg) => {
-                    configured = cfg.lock().await;
-                    let ConfiguredStore { store, instance } = &mut *configured;
-                    (store, *instance)
-                }
+                Some(slot) => configured.insert(self.check_out(slot).await?).parts(),
                 None => {
                     fresh = self.instantiate().await?;
                     (&mut fresh.0, fresh.1)
@@ -1451,6 +1584,9 @@ impl WasmComponentExecutor {
                 .call_value_on(store, &instance, &m, &args, "client-streaming method takes no non-stream params but an argument was supplied")
                 .await;
             store.data_mut().client_stream = None;
+            if let Some(checked_out) = configured {
+                checked_out.finish();
+            }
             result
         })
     }
@@ -1478,10 +1614,22 @@ impl WasmComponentExecutor {
     ///
     /// Guest code yields to the caller's runtime at each epoch tick, so a guest
     /// that loops does not hold the polling thread, and a host timeout around
-    /// this future fires. Dropping the future drops a per-call store with it.
-    /// On a configured instance, dropping the future mid-call leaves the
-    /// persistent store as the interrupted call left it (FIDIUS-T-0214 decides
-    /// what happens next). Fidius adds no timeout: the host wraps the call.
+    /// this future fires. Fidius adds no timeout: the host wraps the call.
+    ///
+    /// Cancel (FIDIUS-T-0214, FIDIUS-A-0012 section 4): dropping the future
+    /// drops the call's store, which ends the guest call and releases what
+    /// it held (sockets, requests, host-function access). Wasmtime has no
+    /// other cancel for a guest task. A per-call store belongs to one call,
+    /// so a drop does not touch other calls.
+    ///
+    /// On a configured instance:
+    /// - One call runs at a time. A second call waits until the first ends or
+    ///   is dropped.
+    /// - Dropping a call drops the instance's store. The next call builds the
+    ///   instance again from its saved config, so in-memory state is lost; a
+    ///   plugin that needs state passes it through its calls. A rebuild that
+    ///   fails gives that call a [`CallError::Backend`], and the next call
+    ///   tries again.
     ///
     /// With the `wasi-p3` feature, an `async func` export (WASI 0.3) is called
     /// through wasmtime's concurrent call API (FIDIUS-T-0212): no thread is
@@ -1490,12 +1638,14 @@ impl WasmComponentExecutor {
         let m = self.method(method, false)?.clone();
         const NO_PARAMS: &str = "plugin method takes no parameters but an argument was supplied";
         match &self.configured {
-            Some(cfg) => {
-                let mut guard = cfg.lock().await;
-                let ConfiguredStore { store, instance } = &mut *guard;
-                let instance = *instance;
-                self.call_value_on(store, &instance, &m, &args, NO_PARAMS)
-                    .await
+            Some(slot) => {
+                let mut checked_out = self.check_out(slot).await?;
+                let (store, instance) = checked_out.parts();
+                let result = self
+                    .call_value_on(store, &instance, &m, &args, NO_PARAMS)
+                    .await;
+                checked_out.finish();
+                result
             }
             None => {
                 let (mut store, instance) = self.instantiate().await?;
@@ -1511,11 +1661,12 @@ impl WasmComponentExecutor {
     async fn call_raw_async(&self, method: usize, input: &[u8]) -> Result<Vec<u8>, CallError> {
         let m = self.method(method, true)?.clone();
         match &self.configured {
-            Some(cfg) => {
-                let mut guard = cfg.lock().await;
-                let ConfiguredStore { store, instance } = &mut *guard;
-                let instance = *instance;
-                self.call_raw_on(store, &instance, &m, input).await
+            Some(slot) => {
+                let mut checked_out = self.check_out(slot).await?;
+                let (store, instance) = checked_out.parts();
+                let result = self.call_raw_on(store, &instance, &m, input).await;
+                checked_out.finish();
+                result
             }
             None => {
                 let (mut store, instance) = self.instantiate().await?;

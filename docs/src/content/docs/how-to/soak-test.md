@@ -28,7 +28,15 @@ rarely. The nightly workflow runs it for 30 minutes.
 1. The harness builds the fixture plugins and loads them:
    - `tests/test-plugin-soak`, a native plugin;
    - `tests/test-plugin-hostcall`, a native plugin that calls host functions;
-   - `tests/wasm-fixtures/soak`, a WASM plugin (only with the `wasm` feature).
+   - `tests/test-plugin-contract`, the async contract of FIDIUS-A-0012
+     section 7 (`execute` and `poll`), called with `call_method_async`, with
+     a time limit on one call in four;
+   - `tests/wasm-fixtures/macro-async-contract`, the same contract as a WASI
+     0.3 plugin (only with the `wasi-p3` feature);
+   - `tests/wasm-fixtures/soak`, a WASM plugin (only with the `wasm` feature);
+   - a small WASM guest in WAT, in `crates/fidius-soak/src/plugins.rs`, with a
+     method that loops for ever: async calls, cancelled calls, and a configured
+     instance that is built again after a cancel (only with the `wasm` feature).
 2. Many tasks make calls at the same time. Each task picks a kind of call at
    random, by weight, until the time ends.
 3. The harness reads the resident memory, the thread count and the count of
@@ -37,6 +45,9 @@ rarely. The nightly workflow runs it for 30 minutes.
    warm-up. The run fails when a number grew more than its bound.
 5. The run also fails when a call gives an outcome that its kind does not
    allow. For example, an echo call must give back its input.
+6. With the `wasm` feature, the run fails when a WASM store is left alive
+   after every call has ended. The report says how many times the configured
+   instance was built again.
 
 The kinds of call are in `crates/fidius-soak/src/cases.rs`. Each kind has a
 weight and the outcomes that it allows.
@@ -54,6 +65,14 @@ Run it with the WASM plugin too. This needs the `wasm32-wasip2` target:
 ```sh
 rustup target add wasm32-wasip2
 cargo run -p fidius-soak --release --features wasm -- --duration 5m --report soak.json
+```
+
+The `wasi-p3` feature adds the WASI 0.3 contract plugin. It needs the
+`wasm32-wasip3` target too. The nightly run uses it:
+
+```sh
+rustup target add wasm32-wasip2 wasm32-wasip3
+cargo run -p fidius-soak --release --features wasi-p3 -- --duration 5m
 ```
 
 The options are:

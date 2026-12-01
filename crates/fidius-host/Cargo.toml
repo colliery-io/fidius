@@ -33,9 +33,9 @@ wasm = [
 ]
 # WASI 0.3 for WASM components (FIDIUS-T-0212, FIDIUS-A-0012): load a WASI 0.3
 # component and call its async exports with wasmtime's concurrent call API,
-# beside WASI 0.2. Off by default: the capability grants do not cover the WASI
-# 0.3 interfaces yet (FIDIUS-T-0213). Do not document or release it before
-# that. Uses wasmtime's `p3` modules, which wasmtime 51 marks experimental.
+# beside WASI 0.2. Off by default. The capability grants cover the WASI 0.3
+# interfaces (FIDIUS-T-0213). Uses wasmtime's `p3` modules, which wasmtime 51
+# marks experimental and not semver-stable.
 wasi-p3 = ["wasm", "wasmtime-wasi/p3", "wasmtime-wasi-http/p3"]
 # Server-streaming plugin calls (FIDIUS-I-0026): the async `StreamExecutor`
 # seam + `ChunkStream` pull handle. Default-off and purely additive — unary
@@ -56,7 +56,7 @@ serde_json = { workspace = true }
 tracing = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
 async-trait = { workspace = true, optional = true }
-tokio = { workspace = true, features = ["sync", "rt"], optional = true }
+tokio = { workspace = true, features = ["sync", "rt", "time"], optional = true }
 fidius-python = { path = "../fidius-python", version = "0.5.10", optional = true }
 # Not used in code: PyO3 0.29's `pyo3_build_config::get()` (build.rs) needs a
 # direct dependency on `pyo3` to read the interpreter config.

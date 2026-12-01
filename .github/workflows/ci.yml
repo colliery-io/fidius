@@ -115,14 +115,25 @@ jobs:
           (cd tests/wasm-fixtures/macro-async-fetcher && cargo build --target wasm32-wasip3 --release)
           # WASI 0.3 host-function fixture (FIDIUS-T-0212).
           (cd tests/wasm-fixtures/macro-async-hostcall && cargo build --target wasm32-wasip3 --release)
+          # WASI 0.3 configured fixture for cancel and rebuild (FIDIUS-T-0214).
+          (cd tests/wasm-fixtures/macro-async-configured && cargo build --target wasm32-wasip3 --release)
+          # WASI 0.3 contract fixture of FIDIUS-A-0012 section 7 (FIDIUS-T-0215).
+          (cd tests/wasm-fixtures/macro-async-contract && cargo build --target wasm32-wasip3 --release)
+          # WASI 0.3 grant fixtures (FIDIUS-T-0213), for `wasm_p3_grants_e2e`.
+          (cd tests/wasm-fixtures/macro-async-grants && cargo build --target wasm32-wasip3 --release)
+          (cd tests/wasm-fixtures/macro-async-configured-grants && cargo build --target wasm32-wasip3 --release)
+          (cd tests/wasm-fixtures/macro-async-egress && cargo build --target wasm32-wasip3 --release)
       - name: Run wasm-backend tests
         run: cargo test -p fidius-host --features wasm
       # The same suite with WASI 0.3 linked beside 0.2 (FIDIUS-T-0212): every
-      # WASI 0.2 fixture must run unchanged, and `wasm_p3_e2e` runs its
-      # WASI 0.3 tests.
+      # WASI 0.2 fixture must run unchanged, `wasm_p3_e2e` runs its WASI 0.3
+      # tests, and `wasm_p3_grants_e2e` runs the grant tests on WASI 0.3
+      # guests (FIDIUS-T-0213). With `async`: `call_method_async` on WASM and
+      # the contract test on native and WASM (FIDIUS-T-0215).
       - name: Run wasm-backend tests with wasi-p3
-        run: cargo test -p fidius-host --features wasm,wasi-p3
-      # A short soak run with the WASM plugin too (FIDIUS-T-0218). The test job
-      # above runs it with native plugins only.
+        run: cargo test -p fidius-host --features wasm,wasi-p3,async
+      # A short soak run with the WASM plugins too (FIDIUS-T-0218), the WASI
+      # 0.3 contract included (FIDIUS-T-0215). The test job above runs it with
+      # native plugins only.
       - name: Short soak run (native + WASM)
-        run: cargo test -p fidius-soak --features wasm --test short_run
+        run: cargo test -p fidius-soak --features wasi-p3 --test short_run

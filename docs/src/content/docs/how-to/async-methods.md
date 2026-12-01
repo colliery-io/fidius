@@ -5,9 +5,10 @@ title: "How to add async methods to a plugin interface"
 <!-- Copyright 2026 Colliery, Inc. Licensed under Apache-2.0. -->
 
 This guide shows how to declare and implement `async fn` methods in a Fidius
-plugin trait. The generated FFI shims remain synchronous (`extern "C"`), but
-internally call `block_on` on a per-dylib tokio runtime so your implementation
-code can use `.await`.
+plugin trait. One trait source builds for a native plugin and for a WASM guest.
+A host calls the methods with `call_method_async` and awaits the result. For
+what the call does on each backend, and how cancel and time limits work, read
+[Async calls](../../explanation/async-calls/).
 
 ## Prerequisites
 
@@ -15,7 +16,7 @@ code can use `.await`.
   [How to scaffold a project](../scaffold-project/))
 - Familiarity with Rust `async`/`await`
 
-## 1. Enable the `async` feature on `fidius-core`
+## 1. Enable the `async` feature in the plugin crate
 
 > **Note:** Only the [tokio](https://tokio.rs/) runtime is supported. Other
 > async runtimes (async-std, smol, etc.) are not compatible with the generated
@@ -29,12 +30,12 @@ In your **plugin crate's** `Cargo.toml`, enable the feature:
 
 ```toml
 [dependencies]
-fidius-core = { version = "0.1", features = ["async"] }
-tokio = { version = "1", features = ["full"] }
+fidius = { version = "0.5", features = ["async"] }
+tokio = { version = "1", features = ["time"] }
 ```
 
-The `async` feature gates the `fidius_core::async_runtime` module and pulls in
-`tokio` as a dependency.
+The `async` feature gives the plugin its own tokio runtime
+(`fidius::async_runtime`). Add the `tokio` features that your code uses.
 
 ## 2. Declare `async fn` in the interface trait
 
@@ -49,12 +50,8 @@ pub trait AsyncProcessor: Send + Sync {
 ```
 
 The `#[plugin_interface]` macro generates the same `#[repr(C)]` vtable struct
-(`AsyncProcessor_VTable`) regardless of whether methods are sync or async. The
-FFI function pointer signature is always:
-
-```rust
-unsafe extern "C" fn(*const u8, u32, *mut *mut u8, *mut u32) -> i32
-```
+(`AsyncProcessor_VTable`) for sync and async methods. `async` is not part of
+the interface hash: if you make a method async, the hash does not change.
 
 ## 3. Implement async methods in the plugin
 
@@ -74,14 +71,50 @@ impl AsyncProcessor for MyProcessor {
     }
 }
 
-fidius_core::fidius_plugin_registry!();
+fidius::fidius_plugin_registry!();
 ```
 
-## 4. Generated shim and runtime
+## 4. Set the worker count of the plugin runtime
 
-The macro generates a synchronous FFI shim that calls `block_on` on a per-dylib tokio runtime -- see the [ABI specification](../../reference/abi-specification/) for the generated code and the [async runtime explanation](../../reference/api/rust/fidius-core/async_runtime/) for runtime lifecycle details.
+The plugin runtime has 1 worker by default. If your methods do CPU work
+between awaits, set a default worker count from 1 to 256:
 
-## 5. Async methods in a WASM guest (WASI 0.3)
+```rust
+fidius::fidius_plugin_registry!(async_workers = 4);
+```
+
+A host can set a different count at load with
+`PluginHostBuilder::async_workers(n)`. The host's value wins.
+
+The macro generates two paths for each `async fn`:
+
+- An async entry point. `call_method_async` uses it. The method runs on the
+  plugin runtime, and the host thread does not wait.
+- A sync vtable shim. `call_method` uses it. The shim runs `block_on` on the
+  plugin runtime, and the host thread waits for the result.
+
+The [ABI specification](../../reference/abi-specification/#native-async-entry-points)
+gives the entry points.
+
+## 5. Call an async method from the host
+
+Enable the `host` and `async` features of `fidius` in the host crate. Then
+call the method with `call_method_async` and await the future. To set a time
+limit, wrap the future in `tokio::time::timeout`:
+
+```rust
+let call = handle.call_method_async::<_, String>(0, &("hello".to_string(),));
+match tokio::time::timeout(Duration::from_secs(5), call).await {
+    Ok(result) => println!("{:?}", result),
+    Err(_) => println!("stopped by the time limit"),
+}
+```
+
+When `timeout` drops the future, the call is cancelled. A native plugin stops
+the method at its next await point. The typed client of the interface has the
+same call as `process_async`.
+
+## 6. Async methods in a WASM guest (WASI 0.3)
 
 In a WASM guest, an `async fn` builds as a component-model async export on
 WASI 0.3: the WIT marks the method `async func`, and the host awaits it. The
@@ -156,24 +189,37 @@ Rules:
 - WASI 0.3 is pinned at 0.3.0 (`wasip3 = "=0.9.0"` in fidius-guest), the
   version the host's wasmtime 51 provides.
 
-The host-side call of an async WASM export is a separate step (FIDIUS-T-0212).
+To load a WASI 0.3 component, the host needs the `wasi-p3` feature: on
+`fidius` together with `host`, or on `fidius-host`.
+
+`examples/examples/09_async_calls.rs` builds one async plugin as a native
+library and as a WASI 0.3 component, and calls both. To run it, use this
+command:
+
+```sh
+cargo +1.100.0 run -p fidius-examples --features wasi-p3 --example 09_async_calls
+```
 
 ## Things to keep in mind
 
-- For a native plugin, the FFI boundary is always synchronous. The host calls
-  `extern "C"` functions and blocks until they return. Async is an
-  implementation detail inside the plugin. A WASM guest is different: see
-  section 5.
-- You can mix sync and async methods in the same trait. Each method's shim is
-  generated independently.
-- If your async method needs to spawn tasks, they run on the dylib's
-  `FIDIUS_RUNTIME` and must complete before the shim returns (since `block_on`
-  waits for the future to resolve).
+- You can mix sync and async methods in the same trait. A sync method has no
+  async entry point: `call_method_async` runs it on a blocking thread, with no
+  cancel.
+- A cancel stops a native method only at an await point. Code that does not
+  await, or a blocking call, runs on until it returns.
+- The impl type must be `Sync`: the task of an async call holds a reference
+  to it.
+- Tasks that your method spawns run on the plugin runtime, `FIDIUS_RUNTIME`.
+  A cancel of the call does not stop them.
+- A WASM guest loses its in-memory state when a call is cancelled. Pass
+  state in and out through the calls.
 
 ## See also
 
 - [How to scaffold a project](../scaffold-project/) -- generate interface and
   plugin crates with the CLI
+- [Async calls](../../explanation/async-calls/) -- what the host call does on
+  each backend, cancel, time limits and the limits
 - [How to ship multiple plugins per dylib](../multiple-plugins-per-dylib/) --
   all plugins in a dylib share one async runtime
 - [How to inspect a plugin](../inspect-plugin/) -- verify your compiled plugin

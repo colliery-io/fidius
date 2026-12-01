@@ -6,7 +6,7 @@ title: "ABI Specification"
 
 Wire protocol, binary layout, and ABI contract between Fidius hosts and plugins.
 
-**Source:** `crates/fidius-core/src/descriptor.rs`, `crates/fidius-core/src/status.rs`, `crates/fidius-core/src/wire.rs`, `crates/fidius-core/src/hash.rs`, `crates/fidius-core/tests/layout_and_roundtrip.rs`
+**Source:** `crates/fidius-guest/src/descriptor.rs`, `crates/fidius-guest/src/status.rs` (re-exported by `fidius-core`), `crates/fidius-core/src/wire.rs`, `crates/fidius-core/src/hash.rs`, `crates/fidius-core/src/async_runtime.rs`, `crates/fidius-core/tests/layout_and_roundtrip.rs`
 
 ---
 
@@ -25,7 +25,7 @@ The first 8 bytes of every `PluginRegistry`. Used by the host to verify the regi
 | Constant | Value | Description |
 |----------|-------|-------------|
 | `REGISTRY_VERSION` | `1` | Layout version of the `PluginRegistry` struct. |
-| `ABI_VERSION` | `300` (at fidius-core 0.3.0) | Layout version of the `PluginDescriptor` struct. |
+| `ABI_VERSION` | `500` (at fidius-core 0.5.x) | Layout version of the `PluginDescriptor` struct. |
 
 Both are `u32`. The host rejects registries or descriptors with mismatched versions.
 
@@ -56,12 +56,12 @@ Each `PluginRegistry` is constructed once per dylib by `build_registry()` and ca
 
 ## PluginDescriptor Layout
 
-`#[repr(C)]`, 104 bytes, 8-byte aligned (on 64-bit platforms).
+`#[repr(C)]`, 144 bytes, 8-byte aligned (on 64-bit platforms).
 
 | Offset | Size | Field | Type | Description |
 |--------|------|-------|------|-------------|
 | 0 | 4 | `descriptor_size` | `u32` | Size in bytes of this descriptor struct at plugin build time. Host reads this FIRST to detect fields added in later minor versions. See [ADR-0002]. |
-| 4 | 4 | `abi_version` | `u32` | Must equal `ABI_VERSION` (e.g., `300` for fidius-core 0.3.0). |
+| 4 | 4 | `abi_version` | `u32` | Must equal `ABI_VERSION` (`500` for fidius-core 0.5.x). |
 | 8 | 8 | `interface_name` | `*const c_char` | Null-terminated UTF-8 C string. Interface trait name. |
 | 16 | 8 | `interface_hash` | `u64` | FNV-1a hash of required method signatures. |
 | 24 | 4 | `interface_version` | `u32` | User-specified version from `#[plugin_interface(version = N)]`. |
@@ -77,11 +77,19 @@ Each `PluginRegistry` is constructed once per dylib by `build_registry()` and ca
 | 80 | 8 | `method_metadata` | `*const MethodMetaEntry` | Array of `method_count` per-method metadata entries, or null if no methods declared `#[method_meta]`. See [Method Metadata](../../how-to/method-metadata/). |
 | 88 | 8 | `trait_metadata` | `*const MetaKv` | Trait-level metadata array (`#[trait_meta]`), or null. |
 | 96 | 4 | `trait_metadata_count` | `u32` | Number of entries in `trait_metadata`. Zero when null. |
-| 100 | 4 | _(padding)_ | | Alignment padding to 104-byte total. |
+| 100 | 4 | _(padding)_ | | Alignment padding before pointer. |
+| 104 | 8 | `construct` | `Option<unsafe extern "C" fn(*const u8, u32) -> *mut c_void>` | Builds an instance from bincode config bytes (empty for a zero-config plugin). Null result: the build failed. See [Configured Instances](../../explanation/configured-instances/). |
+| 112 | 8 | `destroy` | `Option<unsafe extern "C" fn(*mut c_void)>` | Releases an instance from `construct`. |
+| 120 | 8 | `async_methods` | `*const AsyncMethodEntry` | The native async entry points: one entry for each `async fn` of the interface. Null when the interface has none. Added after 0.5.10. |
+| 128 | 4 | `async_method_count` | `u32` | Number of entries in `async_methods`. Zero when null. |
+| 132 | 4 | _(padding)_ | | Alignment padding before pointer. |
+| 136 | 8 | `async_drop` | `Option<unsafe extern "C" fn(*mut c_void)>` | The host's last use of an async call handle. Cancels the call if it still runs. `None` when the interface has no async method. Added after 0.5.10. |
 
-### Additive layout evolution (post-1.0)
+### Additive layout evolution
 
-Fields added in later minor releases appear at offsets >= the current `descriptor_size`. Plugins built against an older minor release report a smaller `descriptor_size`, and host reads for newer fields must check `descriptor_size` before trusting the offset. See [ADR-0002] for the full discipline.
+Fields added in later releases appear at offsets >= the current `descriptor_size`. Plugins built against an older release report a smaller `descriptor_size`, and host reads for newer fields must check `descriptor_size` before trusting the offset. See [ADR-0002] for the full discipline.
+
+The three async fields (`async_methods`, `async_method_count`, `async_drop`) are such fields. They grew the descriptor from 120 to 144 bytes and did not change `ABI_VERSION`. A plugin built with fidius 0.5.10 or earlier has a `descriptor_size` of 120 or less: the host reads it as a plugin with no async entry points. Read the fields only through `async_methods()` and `async_drop_fn()`, which check `descriptor_size`.
 
 ### PluginDescriptor Helper Methods
 
@@ -93,6 +101,8 @@ Fields added in later minor releases appear at offsets >= the current `descripto
 | `plugin_name_str()` | `&str` | Reads `plugin_name` as a `CStr` and converts to `&str`. |
 | `buffer_strategy_kind()` | `Result<BufferStrategyKind, u8>` | Converts the `buffer_strategy` `u8` to the enum. Returns `Err(raw)` for unknown discriminants (e.g. `0`, reserved since 0.1.0). |
 | `has_capability(bit: u32)` | `bool` | Returns `true` if the given capability bit is set. |
+| `async_methods()` (unsafe) | `&[AsyncMethodEntry]` | The async entry points. Empty when `descriptor_size` ends before the async fields, when `async_methods` is null, or when the count is 0. |
+| `async_drop_fn()` | `Option<unsafe extern "C" fn(*mut c_void)>` | The async drop function. `None` when `descriptor_size` ends before `async_drop`. |
 
 ---
 
@@ -151,6 +161,7 @@ pointer type directly; optional methods use `Option<unsafe extern "C" fn(...)>`.
 
 ```c
 int32_t method(
+    void*          instance,  // instance from the descriptor's `construct`
     const uint8_t* in_ptr,    // serialized input (tuple-encoded arguments)
     uint32_t       in_len,    // input byte count
     uint8_t**      out_ptr,   // [out] pointer to plugin-allocated output
@@ -161,7 +172,7 @@ int32_t method(
 Rust type:
 
 ```rust
-unsafe extern "C" fn(*const u8, u32, *mut *mut u8, *mut u32) -> i32
+unsafe extern "C" fn(*mut c_void, *const u8, u32, *mut *mut u8, *mut u32) -> i32
 ```
 
 The plugin allocates the output buffer (typically via `Box::into_raw`) and
@@ -171,6 +182,7 @@ the host calls the descriptor's `free_buffer` to release it.
 
 ```c
 int32_t method(
+    void*          instance,    // instance from the descriptor's `construct`
     const uint8_t* in_ptr,      // serialized input (tuple-encoded arguments)
     uint32_t       in_len,      // input byte count
     uint8_t*       arena_ptr,   // host-provided arena base
@@ -183,7 +195,7 @@ int32_t method(
 Rust type:
 
 ```rust
-unsafe extern "C" fn(*const u8, u32, *mut u8, u32, *mut u32, *mut u32) -> i32
+unsafe extern "C" fn(*mut c_void, *const u8, u32, *mut u8, u32, *mut u32, *mut u32) -> i32
 ```
 
 The host provides a thread-local arena buffer of capacity `arena_cap`. The
@@ -254,6 +266,69 @@ All `i32`. Returned by vtable function pointers.
 | `-2` | `STATUS_SERIALIZATION_ERROR` | Serialization or deserialization failed at the FFI boundary. |
 | `-3` | `STATUS_PLUGIN_ERROR` | Plugin returned an error. Output buffer contains a serialized `PluginError`. |
 | `-4` | `STATUS_PANIC` | Panic caught via `catch_unwind` at the `extern "C"` boundary. |
+| `-5` | `STATUS_STREAM_END` | A server stream has no more items. |
+| `-6` | `STATUS_INVALID_INDEX` | A host-function table has no function at the dispatch index. |
+| `-7` | `STATUS_CANCELLED` | An async call ended because the host cancelled it. Only the completion callback of a native async call gives it, with no output. |
+
+---
+
+## Native Async Entry Points
+
+An `async fn` method of a native plugin has an async entry point beside its sync vtable shim (FIDIUS-A-0012). The vtable does not change. The descriptor's `async_methods` table lists the entry points; `async_drop` ends each call. A method that takes or returns a `Stream<T>`, or has `#[wire(raw)]`, has no entry point.
+
+### AsyncMethodEntry
+
+`#[repr(C)]`, 16 bytes on 64-bit platforms.
+
+| Offset | Size | Field | Type | Description |
+|--------|------|-------|------|-------------|
+| 0 | 4 | `method_index` | `u32` | The vtable index of the `async fn` method. |
+| 4 | 4 | _(padding)_ | | Alignment padding before pointer. |
+| 8 | 8 | `start` | `AsyncStartFn` | Starts a call. |
+
+### Start
+
+```c
+void* start(
+    void*                  instance,    // instance from the descriptor's `construct`
+    const uint8_t*         in_ptr,      // serialized input, same wire as the sync call
+    uint32_t               in_len,      // input byte count
+    AsyncCompletionFn      completion,  // the host's callback
+    void*                  ctx          // the host's context, given back to `completion`
+) -> void*;                             // call handle, never null
+```
+
+Rust type (`AsyncStartFn`):
+
+```rust
+unsafe extern "C" fn(*mut c_void, *const u8, u32, AsyncCompletionFn, *mut c_void) -> *mut c_void
+```
+
+- The plugin decodes the input before `start` returns. The host can free the input at once.
+- `start` returns at once. The method runs on the plugin's tokio runtime.
+- The instance must stay alive until the completion.
+
+### Completion callback
+
+```rust
+unsafe extern "C" fn(ctx: *mut c_void, status: i32, out_ptr: *const u8, out_len: u32)
+```
+
+Rust type: `AsyncCompletionFn`.
+
+- The plugin calls it **exactly once** for each started call, on a plugin thread, after the task has stopped.
+- `status` is `STATUS_OK`, `STATUS_PLUGIN_ERROR`, `STATUS_PANIC`, `STATUS_SERIALIZATION_ERROR` or `STATUS_CANCELLED`. The output bytes are the same as the sync call gives for that status.
+- The output is lent for the callback only. The host copies what it needs. The plugin frees the bytes when the callback returns. The host does not call `free_buffer` for them, whatever the buffer strategy.
+- For `STATUS_CANCELLED`, the output is null with length 0.
+- The host must not block in the callback, and must not unwind out of it.
+
+### Async drop
+
+```rust
+unsafe extern "C" fn(handle: *mut c_void)
+```
+
+The host calls `async_drop` exactly once for each call handle: after the completion, or earlier to cancel. A cancel aborts the task at its next await point. Its destructors run, and then the completion fires with `STATUS_CANCELLED`. A task in sync code stops only at its next await point. A completion that races a cancel still fires exactly once, and never with a result after `STATUS_CANCELLED`.
 
 ---
 
@@ -273,6 +348,7 @@ The host loads a plugin dylib through the following sequence:
    - **Copy metadata** -- Build `PluginInfo` from descriptor fields.
 8. **Interface validation** (optional) -- If the host has expected values for `interface_hash` or `buffer_strategy`, compare each against the plugin's values.
 9. **Signature verification** (optional) -- If `require_signature` is set, verify the `.sig` file against trusted Ed25519 public keys.
+10. **Async worker count** (optional) -- If the host set `async_workers(n)`, call the plugin's `fidius_set_async_workers(n)` export. A plugin without the export is skipped.
 
 ---
 
@@ -338,6 +414,25 @@ pub extern "C" fn fidius_get_registry() -> *const PluginRegistry
 ```
 
 Generated by `fidius_core::fidius_plugin_registry!()`. The registry is built on first call from descriptors collected via `inventory` and cached in a `OnceLock`.
+
+The same macro emits optional exports. A host that does not find one skips it with no error.
+
+| Symbol | Signature | When | Description |
+|--------|-----------|------|-------------|
+| `fidius_get_host_imports` | `extern "C" fn() -> *const HostImportRegistry` | Always | The host interfaces the plugin can call. See [Host Functions](../../explanation/host-functions/). |
+| `fidius_set_async_workers` | `extern "C" fn(n: u32) -> i32` | With the `async` feature | Sets the worker count of the plugin's tokio runtime. |
+
+### `fidius_set_async_workers`
+
+The worker count of a native plugin's tokio runtime is, in this order: the host's value, the plugin author's default (`fidius_plugin_registry!(async_workers = N)`), or 1. The count is fixed when the runtime starts, at the first async call. The host sends its value at load (`PluginHostBuilder::async_workers(n)`).
+
+| Return | Constant | Meaning |
+|--------|----------|---------|
+| `0` | `WORKERS_OK` | The value is in effect. |
+| `-1` | `WORKERS_INVALID` | `n` is 0 or more than 256. |
+| `-2` | `WORKERS_TOO_LATE` | The runtime already runs with a different count. The same count gives `0`. |
+
+The host turns `-1` and `-2` into `LoadError::AsyncWorkersRefused`.
 
 ---
 

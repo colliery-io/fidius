@@ -12,6 +12,9 @@ publish = false
 host = []
 # Also soak a WASM plugin. Needs the `wasm32-wasip2` target to build the fixture.
 wasm = ["fidius-host/wasm"]
+# Also soak the WASI 0.3 contract fixture (FIDIUS-T-0215). Needs the
+# `wasm32-wasip3` target too.
+wasi-p3 = ["wasm", "fidius-host/wasi-p3"]
 
 [dependencies]
 fidius-core = { path = "../fidius-core" }

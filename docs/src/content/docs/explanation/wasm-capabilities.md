@@ -314,7 +314,9 @@ The guardrails:
   the typical connector shape) is always replayable; a body that streamed
   past the cap, carried trailers, or was still streaming when the response
   arrived is not — `RetryOnce` is then ignored (`retry_available` says so up
-  front) and the response forwards untouched.
+  front) and the response forwards untouched. A WASI 0.3 guest's body
+  arrives after dispatch starts, so on this path fidius waits up to 50 ms
+  for it to finish before it dispatches (see [WASI 0.3 guests](#wasi-03-guests)).
 - **Two-key unchanged**: only requests that passed `authorize` are observed,
   and the retry re-passes `authorize`. If that re-run *denies* (the re-mint
   failed), the guest gets the same generic denied error as any refused
@@ -377,8 +379,15 @@ The rule a distributed connector can rely on:
 > A wasm plugin built against **fidius-guest X** runs on any **fidius-host ≥ X**
 > within the same `wasi:http` line. Upgrading the host (newer wasmtime) does not
 > break existing connectors — WASI 0.2 is a stable line, so a newer host satisfies
-> an older import. A `wasi:http` **major** bump (0.2→0.3) is a breaking change
-> shipped only in a fidius **major** release.
+> an older import. WASI 0.3 is added **beside** 0.2, not in place of it
+> (FIDIUS-A-0012): a host with the `wasi-p3` feature serves both lines, so a
+> 0.2 connector keeps loading.
+
+Each line has its own pin. The 0.2 client is vendored in `fidius-guest`; the
+0.3 client (`fidius_guest::http::p3`) pins `wasip3 = "=0.9.0"`, which is
+WASI 0.3.0, the version wasmtime 51 provides. On each line the guest's patch
+must be at most the host's: a guest that imports `wasi:http` 0.3.1 or newer is
+refused at load, although wasmtime itself would accept it.
 
 fidius treats the guest's `wasi:http` version as a *published ABI*: it moves
 rarely and deliberately, never to chase a wasmtime patch. The macro-authored
@@ -408,8 +417,9 @@ The crucial enabler is that on `wasm32-wasip2`, Rust's `std::net::TcpStream`
 **pure-Rust, sync** driver built on `std::net::TcpStream` — with `rustls` layered
 on top for TLS — compiles to a component and runs fully sandboxed. No tokio/mio
 (no epoll/kqueue in wasm), no libpq (C won't cross-compile to wasip2): a sync
-driver over `std::net` is the shape that fits, and sync/blocking semantics suit
-the engine's off-tokio `block_on` model.
+driver over `std::net` is the shape that fits a WASI 0.2 guest. The host side of
+each socket call is async, so a guest that waits on the network does not hold a
+host thread.
 
 ### Two-key, fail-closed
 
@@ -542,6 +552,75 @@ socket). *Unify the contract, not the capabilities.*
 > this is a layer to clear in the driver, independent of the egress mechanism
 > above.
 
+## WASI 0.3 guests
+
+A guest built for `wasm32-wasip3` uses WASI 0.3: its `async fn` methods are
+async exports (see [Async calls](../async-calls/)). The host loads such a
+component only with the `wasi-p3` feature of `fidius-host`. Without the
+feature, the load fails with an error that names it. A host with the feature
+serves WASI 0.2 and WASI 0.3 components from one engine.
+
+`wasi-p3` uses wasmtime's `p3` modules of `wasmtime-wasi` and
+`wasmtime-wasi-http`. Wasmtime 51 marks them experimental and not
+semver-stable. Fidius keeps every use of them in one module
+(`executor/wasm/p3.rs`), so a wasmtime change touches one place.
+
+### Same grants as WASI 0.2
+
+A WASI 0.3 guest gets no more than a WASI 0.2 guest. Each 0.3 interface that
+the linker offers is under the grant that gates its 0.2 form. Most interfaces
+read the same `WasiCtx` as their 0.2 form, so the same preopens, variables,
+stdio and socket checks apply. The capability names in `package.toml` do not
+change.
+
+| WASI 0.3 interface (`@0.3.0`) | Gate (the same as its 0.2 form) |
+|---|---|
+| `wasi:cli/environment` | `env:VAR_NAME` (one variable each), `args`; no initial working directory |
+| `wasi:cli/exit` | baseline: always linked, as in 0.2 |
+| `wasi:cli/types` | types only: nothing to gate |
+| `wasi:cli/stdin`, `stdout`, `stderr` | `stdin` / `stdout` / `stderr`; else empty input and discarded output |
+| `wasi:cli/terminal-input`, `terminal-output`, `terminal-stdin`, `terminal-stdout`, `terminal-stderr` | the same stdio grants |
+| `wasi:clocks/types`, `monotonic-clock`, `system-clock` | baseline: always linked, as in 0.2 (`clocks` is a no-op grant) |
+| `wasi:random/random`, `insecure`, `insecure-seed` | baseline: always linked, as in 0.2 (`random` is a no-op grant) |
+| `wasi:filesystem/types`, `preopens` | `fs:ro:<path>` / `fs:rw:<path>` preopens |
+| `wasi:sockets/types` | `tcp` / `udp` with an `EgressPolicy` (per peer), or `network` / `sockets` (SSRF floor); else every connect, bind and send is denied |
+| `wasi:sockets/ip-name-lookup` | as `wasi:sockets/types`; under `tcp` / `udp` with a policy, fidius's resolve-and-pin lookup |
+| `wasi:http/client`, `types` | linked only with the `http` capability **and** an `EgressPolicy` |
+
+The baseline interfaces (exit, clocks, random, `cli/types`) are linked for
+every WASI 0.3 guest with no grant, as they are for WASI 0.2. They give no
+reach out of the sandbox.
+
+Wasmtime's own WASI 0.3 name lookup resolves any name. Under `tcp` / `udp`
+with a policy, fidius replaces it, as it does for 0.2: `authorize_dns` runs
+first, and the address the guest gets is pinned for the later connect
+(see [Hostname allow-lists](#hostname-allow-lists-authorize_tcp_target-resolve-and-pin)).
+
+### wasi:http 0.3 and the egress policy
+
+A wasi:http 0.3 request goes through the same egress hook as a 0.2 request.
+`EgressPolicy::authorize` decides it, a denied request gets the same generic
+denied error, the guest's timeouts apply, and `on_response` with its single
+retry works. The embedder's `EgressPolicy` needs no change.
+
+One difference is in the body. A WASI 0.2 guest finishes its request body
+before dispatch. A WASI 0.3 guest's body is a stream that the store pipes in
+after dispatch starts. So, for a policy that observes responses
+(`observes_responses() == true`), fidius waits up to **50 ms** for the body to
+finish before it dispatches:
+
+- A request with no body (a plain GET) or a short body finishes in that time.
+  It is replayable, so a 401 can be retried once, as on WASI 0.2.
+- A body that is still streaming after 50 ms is dispatched anyway. It is not
+  replayable: `on_response` gets `retry_available: false`, and `RetryOnce` is
+  ignored.
+
+A policy that does not observe responses has no wait: its requests dispatch
+at once, as before.
+
+The guest side is `fidius_guest::http::p3` (`get`, `post`, `send`), the async
+form of `fidius_guest::http`, with the same `Request` and `Response` types.
+
 ## Guest CPU: epoch interruption, no fidius timeout
 
 Every guest call runs with wasmtime's epoch interruption on
@@ -561,6 +640,29 @@ let out = tokio::time::timeout(
 Fidius has no timeout of its own: the time limit is the host's. The sync
 `call` blocks on the same async call, so a sync call to a guest that loops
 for ever does not return.
+
+## Cancel: a dropped call drops its store
+
+Wasmtime cannot cancel one guest task; it can only drop the store the task
+runs in. So in fidius, dropping the future of an async call drops its store
+(FIDIUS-A-0012 section 4). The guest call ends, and what it held is released:
+its sockets and HTTP requests close, and its resources and host-function
+access go with the store.
+
+- **Unary call (no config):** each call has its own store, so a drop ends
+  that call only. Other calls in flight go on.
+- **Configured instance:** the instance has one store, so it runs **one call
+  at a time**; a second call waits until the first ends or is dropped. A
+  dropped call drops the instance's store. The next call builds the instance
+  again from its saved config (a fresh store, fresh WASI context, fresh
+  hostname pins; the same grants and egress policy). **In-memory state is
+  lost**: a plugin that needs state passes it in and out through its calls
+  (a trigger's cursor goes in and out through `poll`). If that build fails,
+  the call gives a `CallError::Backend`, and the next call tries again. For
+  calls at the same time, hold several configured instances.
+
+The config of a configured instance stays in host memory for the rebuild,
+as before; fidius does not log it.
 
 ## How a deployer reasons about it
 

@@ -6,6 +6,21 @@
 
 ### Added
 
+- **Async calls across the plugin boundary (FIDIUS-A-0012, COLLIERY-I-0695).**
+  A host calls a plugin method with `PluginHandle::call_method_async` and
+  awaits the future on its own tokio runtime. Dropping the future is the
+  cancel; the time limit is the host's (`tokio::time::timeout`). Native
+  plugins get async entry points; WASM guests built for `wasm32-wasip3` (Rust
+  1.100 or later) get WASI 0.3 async exports. The sync `call_method` does not
+  change. `ABI_VERSION` stays 500, and interface hashes do not change, so
+  every 0.5.x plugin and every WASI 0.2 component loads unchanged. The
+  entries below give the parts. New docs page `explanation/async-calls.md`
+  (what each backend does, cancel, time limits, limits), and a new example,
+  `examples/examples/09_async_calls.rs`, which builds one async plugin as a
+  native library and as a WASI 0.3 component and calls both:
+  `cargo +1.100.0 run -p fidius-examples --features wasi-p3 --example 09_async_calls`
+  (FIDIUS-T-0217). The ABI reference covers the new descriptor fields,
+  `STATUS_CANCELLED` and `fidius_set_async_workers`.
 - **Async calls to native plugins (FIDIUS-A-0012, FIDIUS-T-0208).** With the
   new `async` feature of `fidius-host`:
   - `PluginHandle::call_method_async` and
@@ -21,14 +36,14 @@
   - A library whose async runtime has started is never unloaded, because
     its runtime threads run its code.
   - Errors are the same `CallError` values as the sync call.
-  - Python and WASM plugins give `CallError::Backend` from
-    `call_method_async` until FIDIUS-T-0215.
   - The soak harness has cases for an async call, a cancelled call and the
     fallback.
 - **fidius-host loads WASI 0.3 components and calls their async exports
   (FIDIUS-T-0212, FIDIUS-A-0012).** Behind the new `wasi-p3` feature of
-  `fidius-host`, off by default. **Not for use yet:** the capability grants
-  do not cover the WASI 0.3 interfaces until FIDIUS-T-0213.
+  `fidius-host`, off by default. The capability grants cover the WASI 0.3
+  interfaces (FIDIUS-T-0213, next entry). Wasmtime 51 marks its `p3` modules,
+  which this feature uses, experimental and not semver-stable. The `wasi-p3`
+  feature of the `fidius` facade turns this one on when `host` is on too.
   - One engine and one linker serve both: WASI 0.3 is linked beside 0.2, so
     every WASI 0.2 component loads and runs as before. wasi:http 0.3 is
     linked only under the same two keys as 0.2 (the `http` capability and an
@@ -42,6 +57,67 @@
     error that names the feature.
   - Wasmtime 51 marks its `p3` modules experimental; fidius uses them in one
     module, `executor/wasm/p3.rs`.
+- **The capability grants and the `EgressPolicy` apply to WASI 0.3 guests
+  (FIDIUS-T-0213, FIDIUS-A-0012).** With `wasi-p3`, a WASI 0.3 guest gets no
+  more than a WASI 0.2 guest. Each WASI 0.3 interface the host links is under
+  the grant of its 0.2 form: `env:VAR_NAME` and `args` for
+  `wasi:cli/environment`, the stdio grants for stdin, stdout, stderr and the
+  terminals, `fs:ro:` / `fs:rw:` preopens for `wasi:filesystem`, `tcp` / `udp`
+  with a policy (or `network` / `sockets`) for `wasi:sockets`, and `http` with
+  a policy for wasi:http 0.3. Clocks, random and `exit` stay linked for every
+  guest, as in 0.2. The table is in `executor/wasm/p3.rs`; a build fails if a
+  later wasmtime links an interface the table has no gate for.
+  - Fix: under `tcp` / `udp`, a WASI 0.3 name lookup now goes through
+    `EgressPolicy::authorize_dns` and resolve-and-pin (FIDIUS-I-0034), like a
+    0.2 one. Before, wasmtime's own 0.3 lookup ran unchecked, and a dial by
+    name reached the policy as `host: None`.
+  - wasi:http 0.3 requests use the same `authorize`, response hook, single
+    retry and guest timeouts as 0.2. A WASI 0.3 guest's body is piped after
+    dispatch starts, so with a policy that observes responses, fidius waits
+    up to 50 ms for an unfinished body before dispatch: a GET with no body
+    then retries like a 0.2 GET. A body still streaming after 50 ms is sent
+    as before and is not replayable (`retry_available: false`).
+  - `EgressPolicy` is unchanged.
+
+- **`PluginHandle::call_method_async` works on every backend (FIDIUS-T-0215,
+  FIDIUS-A-0012 sections 1, 6 and 7).** With the `async` feature of
+  `fidius-host`:
+  - WASM: a WASI 0.3 `async func` export goes through the concurrent call; a
+    WASI 0.2 export through wasmtime's async call, with host I/O on the
+    caller's runtime. Dropping the future drops the call's store.
+  - Python: the sync call runs on a blocking thread, with no real cancel.
+  - The handle docs list which backends cancel on drop.
+  - `PluginHandle` now shares its WASM and Python executors (`Arc`), so the
+    future is `'static` on every backend.
+- **Typed clients have an async form of each method (FIDIUS-T-0215).**
+  `<method>_async` calls `call_method_async`. It is generated when the
+  `fidius` facade has both `host` and `async`; the facade's `async` feature
+  now also turns on `fidius-host`'s `async` when `host` is on. Raw
+  (`#[wire(raw)]`) and streaming methods have no async form.
+- **A Python plugin with an `async def` method is refused at load
+  (FIDIUS-T-0215, FIDIUS-A-0012 section 6).** The error
+  (`PythonLoadError::AsyncMethod`) names the method. The check reads how the
+  method is declared; it does not call it.
+- **The contract of FIDIUS-A-0012 section 7 is tested (FIDIUS-T-0215).** One
+  trait source (`execute`, `poll`) builds a native and a WASI 0.3 fixture;
+  one test runs the contract on both, and the soak harness runs it with a
+  time limit on one call in four (the WASI 0.3 one with the new `wasi-p3`
+  feature of `fidius-soak`, used by the nightly run).
+
+- **Cancel of async WASM calls (FIDIUS-T-0214, FIDIUS-A-0012 section 4).**
+  - Dropping the future of `WasmComponentExecutor::call_async` drops the
+    call's store: the guest call ends and its sockets close. Other calls in
+    flight are not touched.
+  - A configured WASM instance runs one call at a time: a second call waits
+    until the first ends or is dropped.
+  - A dropped call on a configured instance drops the instance's store. The
+    next call builds the instance again from its saved config; in-memory
+    state is lost. A build that fails gives that call a `CallError::Backend`,
+    and the next call tries again.
+  - Before this, a dropped call left the configured store as the interrupted
+    call left it.
+  - The soak harness has cases for an async WASM call, a cancelled call and
+    a rebuilt instance, and fails when a WASM store is left alive.
 
 - **A WASM guest can depend on the `fidius` facade (FIDIUS-T-0219).** The
   host-only `package` module of `fidius-core`, and its dependencies (`toml`,
@@ -103,7 +179,8 @@
   fails with a clear error. Sync-only interfaces build for `wasm32-wasip2`
   exactly as before. Interface hashes do not change. The host-side async call
   is FIDIUS-T-0212 (FIDIUS-A-0012, FIDIUS-T-0211).
-  The `fidius` facade and `fidius-core` pass the `wasi-p3` feature through.
+  The `fidius` facade and `fidius-core` pass the guest `wasi-p3` feature
+  through.
 
 ### Changed
 

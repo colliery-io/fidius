@@ -1,0 +1,34 @@
+# The async plugin of the example `09_async_calls`. One source builds twice:
+# for the host's target as a native cdylib, and for `wasm32-wasip3` as a
+# WASI 0.3 component. The example runs both builds. Standalone: kept out of
+# the parent fidius workspace.
+[workspace]
+
+[package]
+name = "fidius-example-async-plugin"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+host = []
+
+# Native: async methods run on the plugin's own tokio runtime.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+fidius = { path = "../../crates/fidius", features = ["async"] }
+tokio = { version = "1", features = ["time"] }
+
+# WASM: async methods are WASI 0.3 async exports.
+[target.'cfg(target_family = "wasm")'.dependencies]
+fidius = { path = "../../crates/fidius", features = ["wasi-p3"] }
+wit-bindgen = "0.62"
+# The WASI 0.3 clock. The same pin as fidius-guest.
+wasip3 = "=0.9.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
