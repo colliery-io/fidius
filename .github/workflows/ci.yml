@@ -110,3 +110,7 @@ jobs:
           (cd tests/wasm-fixtures/records-greeter && cargo build --target wasm32-wasip2 --release)
       - name: Run wasm-backend tests
         run: cargo test -p fidius-host --features wasm
+      # A short soak run with the WASM plugin too (FIDIUS-T-0218). The test job
+      # above runs it with native plugins only.
+      - name: Short soak run (native + WASM)
+        run: cargo test -p fidius-soak --features wasm --test short_run
