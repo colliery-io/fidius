@@ -2,6 +2,21 @@
 
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Soak harness `fidius-soak`.** An unpublished crate that calls native and
+  WASM fixture plugins from many tasks for a fixed time, with a seeded random
+  mix of calls: sync calls, plugin errors, plugin panics, streams read to the
+  end or dropped early, host-function calls, today's async methods, and native
+  plugins loaded and unloaded in a loop. It reports memory, threads and open
+  file descriptors over the run, and call counts and latency by kind. A run
+  fails when a resource grows past its bound or a call gives an outcome its
+  kind does not allow. The nightly workflow runs it for 30 minutes
+  (report-only); a short run is a test in CI. See
+  `docs/src/content/docs/how-to/soak-test.md` (FIDIUS-T-0218).
+
 ## 0.5.10 — host crates pass clippy with the interface macro (FIDIUS-T-0204)
 
 ### Changed

@@ -1,0 +1,346 @@
+// Copyright 2026 Colliery, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The kinds of call a soak run makes. Each kind has a weight and the
+//! outcomes it allows. To add a kind: add a variant, give it a name, a
+//! weight and a body in [`Kind::run`]. The loop does not change.
+
+use std::sync::Arc;
+
+use fidius_core::from_value;
+use fidius_host::{CallError, PluginHandle};
+use futures::StreamExt;
+
+use crate::plugins::*;
+use crate::stats::Outcome;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    NativeEcho,
+    NativeFail,
+    NativePanic,
+    NativeStream,
+    NativeStreamDropped,
+    NativeSleep,
+    NativeAsyncBlockOn,
+    NativeHostFunction,
+    NativeLoadUnload,
+    #[cfg(feature = "wasm")]
+    WasmEcho,
+    #[cfg(feature = "wasm")]
+    WasmFail,
+    #[cfg(feature = "wasm")]
+    WasmPanic,
+    #[cfg(feature = "wasm")]
+    WasmStream,
+    #[cfg(feature = "wasm")]
+    WasmStreamDropped,
+}
+
+/// Each kind of this build, with its weight.
+pub const KINDS: &[(Kind, u32)] = &[
+    (Kind::NativeEcho, 30),
+    (Kind::NativeFail, 10),
+    (Kind::NativePanic, 2),
+    (Kind::NativeStream, 10),
+    (Kind::NativeStreamDropped, 5),
+    (Kind::NativeSleep, 5),
+    (Kind::NativeAsyncBlockOn, 5),
+    (Kind::NativeHostFunction, 10),
+    (Kind::NativeLoadUnload, 2),
+    #[cfg(feature = "wasm")]
+    (Kind::WasmEcho, 20),
+    #[cfg(feature = "wasm")]
+    (Kind::WasmFail, 5),
+    #[cfg(feature = "wasm")]
+    (Kind::WasmPanic, 1),
+    #[cfg(feature = "wasm")]
+    (Kind::WasmStream, 5),
+    #[cfg(feature = "wasm")]
+    (Kind::WasmStreamDropped, 3),
+];
+
+/// What a soak run does not cover. The report lists it.
+pub const NOT_COVERED: &[&str] = &[
+    "Python backend",
+    "WASM load and unload (a component compile per call)",
+    #[cfg(not(feature = "wasm"))]
+    "WASM backend (build without the `wasm` feature)",
+];
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::NativeEcho => "native_echo",
+            Kind::NativeFail => "native_fail",
+            Kind::NativePanic => "native_panic",
+            Kind::NativeStream => "native_stream",
+            Kind::NativeStreamDropped => "native_stream_dropped",
+            Kind::NativeSleep => "native_sleep",
+            Kind::NativeAsyncBlockOn => "native_async_block_on",
+            Kind::NativeHostFunction => "native_host_function",
+            Kind::NativeLoadUnload => "native_load_unload",
+            #[cfg(feature = "wasm")]
+            Kind::WasmEcho => "wasm_echo",
+            #[cfg(feature = "wasm")]
+            Kind::WasmFail => "wasm_fail",
+            #[cfg(feature = "wasm")]
+            Kind::WasmPanic => "wasm_panic",
+            #[cfg(feature = "wasm")]
+            Kind::WasmStream => "wasm_stream",
+            #[cfg(feature = "wasm")]
+            Kind::WasmStreamDropped => "wasm_stream_dropped",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        KINDS
+            .iter()
+            .position(|(k, _)| *k == self)
+            .expect("kind in KINDS")
+    }
+
+    /// Run one call. `Err` is a violation: an outcome or a value that this
+    /// kind does not allow.
+    pub async fn run(self, p: &Arc<Plugins>, rng: &mut Rng) -> Result<Outcome, String> {
+        match self {
+            Kind::NativeEcho => echo(&p.native, rng).await,
+            Kind::NativeFail => fail(&p.native, rng).await,
+            Kind::NativePanic => {
+                let r = sync_call::<String>(&p.native, METHOD_BOOM, ("x".to_string(),)).await;
+                expect_only(classify(&r), &[Outcome::Panic])
+            }
+            Kind::NativeStream => stream(&p.native, rng).await,
+            Kind::NativeStreamDropped => stream_dropped(&p.native).await,
+            Kind::NativeSleep => {
+                let ms = rng.below(5) + 1;
+                let r = sync_call::<u64>(&p.native_slow, SLOW_SLEEP, (ms,)).await;
+                expect_value(r, ms)
+            }
+            Kind::NativeAsyncBlockOn => {
+                let ms = rng.below(5) + 1;
+                let r = sync_call::<u64>(&p.native_slow, SLOW_NAP, (ms,)).await;
+                expect_value(r, ms)
+            }
+            Kind::NativeHostFunction => {
+                let id = format!("t{}", rng.below(1000));
+                let r = sync_call::<String>(&p.hostcall, METHOD_RUN_DEFERRED, (id.clone(),)).await;
+                match r {
+                    Ok(s) if s.starts_with(&format!("deferred:{id}:cond=value-of-cond:{id}")) => {
+                        Ok(Outcome::Ok)
+                    }
+                    Ok(s) => Err(format!("unexpected value {s:?}")),
+                    Err(e) => Err(format!("unexpected error {e}")),
+                }
+            }
+            Kind::NativeLoadUnload => {
+                let dir = p.native_dir.clone();
+                let r = tokio::task::spawn_blocking(move || {
+                    let h = load_native(&dir, "SoakImpl");
+                    let out: Result<String, CallError> =
+                        h.call_method(METHOD_ECHO, &("reload".to_string(),));
+                    drop(h);
+                    out
+                })
+                .await
+                .map_err(|e| format!("join: {e}"))?;
+                expect_value(r, "reload".to_string())
+            }
+            #[cfg(feature = "wasm")]
+            Kind::WasmEcho => echo(&p.wasm, rng).await,
+            #[cfg(feature = "wasm")]
+            Kind::WasmFail => fail(&p.wasm, rng).await,
+            #[cfg(feature = "wasm")]
+            Kind::WasmPanic => {
+                let r = sync_call::<String>(&p.wasm, METHOD_BOOM, ("x".to_string(),)).await;
+                // A guest panic is a trap; how it surfaces is not fixed here.
+                expect_only(classify(&r), &[Outcome::Panic, Outcome::OtherError])
+            }
+            #[cfg(feature = "wasm")]
+            Kind::WasmStream => stream(&p.wasm, rng).await,
+            #[cfg(feature = "wasm")]
+            Kind::WasmStreamDropped => stream_dropped(&p.wasm).await,
+        }
+    }
+}
+
+/// A sync call, on the blocking pool, as a host on tokio makes it.
+async fn sync_call<O>(
+    h: &Arc<PluginHandle>,
+    method: usize,
+    args: impl serde::Serialize + Send + 'static,
+) -> Result<O, CallError>
+where
+    O: serde::de::DeserializeOwned + Send + 'static,
+{
+    let h = h.clone();
+    tokio::task::spawn_blocking(move || h.call_method::<_, O>(method, &args))
+        .await
+        .unwrap_or_else(|e| Err(CallError::Panic(format!("join: {e}"))))
+}
+
+pub fn classify<T>(r: &Result<T, CallError>) -> Outcome {
+    match r {
+        Ok(_) => Outcome::Ok,
+        Err(CallError::Plugin(_)) => Outcome::PluginError,
+        Err(CallError::Panic(_)) => Outcome::Panic,
+        Err(_) => Outcome::OtherError,
+    }
+}
+
+fn expect_only(got: Outcome, allowed: &[Outcome]) -> Result<Outcome, String> {
+    if allowed.contains(&got) {
+        Ok(got)
+    } else {
+        Err(format!("outcome {} not allowed", got.name()))
+    }
+}
+
+fn expect_value<T: PartialEq + std::fmt::Debug>(
+    r: Result<T, CallError>,
+    want: T,
+) -> Result<Outcome, String> {
+    match r {
+        Ok(v) if v == want => Ok(Outcome::Ok),
+        Ok(v) => Err(format!("value {v:?}, expected {want:?}")),
+        Err(e) => Err(format!("unexpected error {e}")),
+    }
+}
+
+async fn echo(h: &Arc<PluginHandle>, rng: &mut Rng) -> Result<Outcome, String> {
+    // Sizes up to 64 KiB, so buffer handling is exercised too.
+    let len = 1usize << rng.below(17);
+    let s = "a".repeat(len - 1) + "z";
+    let r = sync_call::<String>(h, METHOD_ECHO, (s.clone(),)).await;
+    expect_value(r, s)
+}
+
+async fn fail(h: &Arc<PluginHandle>, rng: &mut Rng) -> Result<Outcome, String> {
+    let msg = format!("m{}", rng.below(1000));
+    let r = sync_call::<String>(h, METHOD_FAIL, (msg.clone(),)).await;
+    match r {
+        Err(CallError::Plugin(e)) if e.code == "SOAK_FAIL" && e.message == msg => {
+            Ok(Outcome::PluginError)
+        }
+        Err(CallError::Plugin(e)) => Err(format!("plugin error {} {:?}", e.code, e.message)),
+        other => Err(format!("outcome {} not allowed", classify(&other).name())),
+    }
+}
+
+async fn stream(h: &Arc<PluginHandle>, rng: &mut Rng) -> Result<Outcome, String> {
+    let n = rng.below(50) as u32;
+    let mut s = h
+        .call_streaming::<_, u64>(METHOD_TICK, &(n,))
+        .await
+        .map_err(|e| format!("start stream: {e}"))?;
+    let mut i = 0u64;
+    while let Some(item) = s.next().await {
+        let v: u64 = item
+            .map_err(|e| format!("stream item: {e}"))
+            .and_then(|v| from_value(v).map_err(|e| format!("decode: {e}")))?;
+        if v != i {
+            return Err(format!("stream item {v}, expected {i}"));
+        }
+        i += 1;
+    }
+    if i != n as u64 {
+        return Err(format!("stream ended at {i}, expected {n}"));
+    }
+    Ok(Outcome::Ok)
+}
+
+async fn stream_dropped(h: &Arc<PluginHandle>) -> Result<Outcome, String> {
+    let mut s = h
+        .call_streaming::<_, u64>(METHOD_TICK, &(1_000_000u32,))
+        .await
+        .map_err(|e| format!("start stream: {e}"))?;
+    for want in 0..3u64 {
+        let v: u64 = s
+            .next()
+            .await
+            .ok_or("stream ended early")?
+            .map_err(|e| format!("stream item: {e}"))
+            .and_then(|v| from_value(v).map_err(|e| format!("decode: {e}")))?;
+        if v != want {
+            return Err(format!("stream item {v}, expected {want}"));
+        }
+    }
+    drop(s);
+    Ok(Outcome::Ok)
+}
+
+/// SplitMix64: small, fast and the same on every platform, so a seed gives
+/// the same calls everywhere.
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64, worker: u64) -> Self {
+        Rng(seed ^ worker.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    pub fn below(&mut self, n: u64) -> u64 {
+        self.next_u64() % n
+    }
+
+    pub fn pick(&mut self) -> Kind {
+        let total: u32 = KINDS.iter().map(|(_, w)| w).sum();
+        let mut x = self.below(total as u64) as u32;
+        for (k, w) in KINDS {
+            if x < *w {
+                return *k;
+            }
+            x -= w;
+        }
+        unreachable!()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_seed_gives_the_same_sequence() {
+        let a: Vec<Kind> = {
+            let mut r = Rng::new(42, 3);
+            (0..200).map(|_| r.pick()).collect()
+        };
+        let b: Vec<Kind> = {
+            let mut r = Rng::new(42, 3);
+            (0..200).map(|_| r.pick()).collect()
+        };
+        assert_eq!(a, b);
+        let mut other = Rng::new(43, 3);
+        let c: Vec<Kind> = (0..200).map(|_| other.pick()).collect();
+        assert_ne!(a, c);
+    }
+
+    #[test]
+    fn every_kind_can_be_picked() {
+        let mut r = Rng::new(7, 0);
+        let mut seen = vec![false; KINDS.len()];
+        for _ in 0..100_000 {
+            seen[r.pick().index()] = true;
+        }
+        assert!(seen.iter().all(|s| *s));
+    }
+}

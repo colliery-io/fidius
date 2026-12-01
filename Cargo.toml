@@ -10,9 +10,10 @@ members = [
     "crates/fidius",
     "crates/fidius-test",
     "crates/fidius-python",
+    "crates/fidius-soak",
     "examples",
 ]
-exclude = ["tests/test-plugin-smoke", "tests/test-plugin-hostcall"]
+exclude = ["tests/test-plugin-smoke", "tests/test-plugin-hostcall", "tests/test-plugin-soak"]
 resolver = "2"
 
 [workspace.dependencies]

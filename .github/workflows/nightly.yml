@@ -1,8 +1,8 @@
-name: Nightly (coverage + fuzz, report-only)
+name: Nightly (coverage + fuzz + soak, report-only)
 
-# The expensive, report-only quality jobs (FIDIUS-I-0033): coverage and a fuzz
-# smoke. Kept OFF the per-PR `ci.yml` gate — they run nightly, on release tags, and
-# on demand. Neither gates anything (both are report-only / continue-on-error).
+# The expensive, report-only quality jobs (FIDIUS-I-0033): coverage, a fuzz
+# smoke, and a 30-minute soak run (FIDIUS-T-0218). Kept OFF the per-PR `ci.yml` gate — they run nightly, on release tags, and
+# on demand. None gates anything (both are report-only / continue-on-error).
 on:
   schedule:
     - cron: "0 7 * * *" # nightly, 07:00 UTC
@@ -119,3 +119,49 @@ jobs:
           name: fuzz-artifacts
           path: crates/fidius-host/fuzz/artifacts
           if-no-files-found: ignore
+
+  soak:
+    name: Soak (30 min, report-only)
+    runs-on: ubuntu-latest
+    # A failed run (a resource over its bound, or a call outcome its kind does
+    # not allow) is surfaced in the summary and the uploaded report, but does not
+    # gate anything. Whether it becomes a release gate is a later decision.
+    continue-on-error: true
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: soak
+      - name: Build the soak harness (release)
+        run: cargo build -p fidius-soak --release --features wasm
+      - name: Soak run (30 min, native + WASM)
+        run: |
+          set -o pipefail
+          cargo run -p fidius-soak --release --features wasm -- \
+            --duration 30m --sample-every 10s --report soak-report.json \
+            | tee soak-report.txt
+      - name: Report result to job summary
+        if: always()
+        run: |
+          {
+            echo '## Soak run (report-only)'
+            echo ''
+            echo 'Reproduce: `cargo run -p fidius-soak --release --features wasm -- --duration 30m --seed <seed>` (the seed is in the first line).'
+            echo ''
+            echo '```'
+            cat soak-report.txt 2>/dev/null || echo '(no report: the run did not finish)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload soak report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-report
+          path: |
+            soak-report.json
+            soak-report.txt
+          if-no-files-found: warn

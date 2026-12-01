@@ -1,0 +1,27 @@
+[package]
+name = "fidius-soak"
+version = "0.5.10"
+edition = "2021"
+description = "Soak harness for fidius: a long run of mixed plugin calls with a leak report"
+license = "Apache-2.0"
+repository = "https://github.com/colliery-io/fidius"
+publish = false
+
+[features]
+# The interface macro gates its generated typed client on a `host` feature.
+host = []
+# Also soak a WASM plugin. Needs the `wasm32-wasip2` target to build the fixture.
+wasm = ["fidius-host/wasm"]
+
+[dependencies]
+fidius-core = { path = "../fidius-core" }
+fidius-host = { path = "../fidius-host", features = ["streaming"] }
+fidius-macro = { path = "../fidius-macro" }
+fidius-test = { path = "../fidius-test" }
+test-plugin-hostcall = { path = "../../tests/test-plugin-hostcall", features = ["host"] }
+clap = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
