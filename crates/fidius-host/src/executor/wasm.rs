@@ -32,6 +32,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::executor::name_lookup::ip_name_lookup;
+
+#[cfg(feature = "wasi-p3")]
+mod p3;
 use fidius_core::Value;
 use wasmtime::component::{Component, InstancePre, Linker, Val};
 use wasmtime::{Engine, Store};
@@ -812,7 +815,17 @@ const HOST_WASI_HTTP: (u32, u32, u32) = (0, 2, 12);
 /// cryptic instantiate trap. Pulled out as a free fn so it unit-tests without a
 /// real component.
 fn wasi_http_incompatibility<'a>(import_names: impl Iterator<Item = &'a str>) -> Option<String> {
-    let (hmaj, hmin, hpat) = HOST_WASI_HTTP;
+    // With `wasi-p3`, the host provides a second line, wasi:http 0.3
+    // (FIDIUS-T-0212), under the same rule.
+    #[cfg(not(feature = "wasi-p3"))]
+    let lines = [HOST_WASI_HTTP];
+    #[cfg(feature = "wasi-p3")]
+    let lines = [HOST_WASI_HTTP, p3::HOST_WASI_HTTP_P3];
+    let provides = lines
+        .iter()
+        .map(|(a, b, c)| format!("{a}.{b}.{c}"))
+        .collect::<Vec<_>>()
+        .join(" and ");
     for name in import_names {
         let Some(rest) = name.strip_prefix("wasi:http/") else {
             continue;
@@ -831,12 +844,15 @@ fn wasi_http_incompatibility<'a>(import_names: impl Iterator<Item = &'a str>) ->
         ) else {
             continue;
         };
-        if maj == hmaj && min == hmin && pat <= hpat {
+        if lines
+            .iter()
+            .any(|&(hmaj, hmin, hpat)| maj == hmaj && min == hmin && pat <= hpat)
+        {
             return None; // a compatible wasi:http import — nothing to flag
         }
         return Some(format!(
             "plugin requires wasi:http {maj}.{min}.{pat}, but this host provides \
-             {hmaj}.{hmin}.{hpat} — upgrade the host (newer wasmtime) or rebuild the \
+             {provides} — upgrade the host (newer wasmtime) or rebuild the \
              plugin against an older fidius-guest"
         ));
     }
@@ -932,6 +948,36 @@ fn wasm_error(e: impl std::fmt::Display) -> CallError {
     }
 }
 
+/// Whether a component uses WASI 0.3 (FIDIUS-T-0212): it imports a
+/// `wasi:*@0.3.*` interface, or a function of its exported `interface` is an
+/// async export (`async func`).
+fn uses_wasi_p3(
+    component: &Component,
+    engine: &Engine,
+    interface: &str,
+    import_names: &[String],
+) -> bool {
+    use wasmtime::component::types::ComponentItem;
+    if import_names
+        .iter()
+        .any(|n| n.starts_with("wasi:") && n.contains("@0.3."))
+    {
+        return true;
+    }
+    component
+        .component_type()
+        .exports(engine)
+        .any(|(name, item)| match item.ty {
+            ComponentItem::ComponentInstance(i) if name == interface => {
+                i.exports(engine).any(|(_, f)| match f.ty {
+                    ComponentItem::ComponentFunc(ty) => ty.async_(),
+                    _ => false,
+                })
+            }
+            _ => false,
+        })
+}
+
 /// A method on the WASM interface, in declaration (vtable) order.
 #[derive(Debug, Clone)]
 pub struct WasmMethod {
@@ -983,6 +1029,11 @@ pub struct WasmComponentExecutor {
     /// (FIDIUS-I-0034). Defaults to std `ToSocketAddrs` (upstream parity);
     /// [`Self::set_resolver`] injects one for deterministic tests.
     resolver: Resolver,
+    /// The component uses WASI 0.3: it imports a `wasi:*@0.3` interface or
+    /// its interface has an async export (FIDIUS-T-0212). Read to refuse
+    /// streaming calls on such a component.
+    #[cfg_attr(not(feature = "streaming"), allow(dead_code))]
+    wasi_p3: bool,
 }
 
 /// A configured instance's persistent store + instance (FIDIUS-A-0006 / CI.3).
@@ -1090,13 +1141,25 @@ impl WasmComponentExecutor {
         egress: Option<Arc<dyn EgressPolicy>>,
         info: PluginInfo,
     ) -> Result<Self, CallError> {
-        // Fail loud on a wasi:http version the host can't satisfy (FIDIUS-A-0005),
-        // ahead of the cryptic wasmtime instantiate error.
         let import_names: Vec<String> = component
             .component_type()
             .imports(&engine)
             .map(|(name, _)| name.to_string())
             .collect();
+        // A WASI 0.3 component (FIDIUS-T-0212) needs the `wasi-p3` feature.
+        // Without it, say so instead of a missing-import error.
+        let wasi_p3 = uses_wasi_p3(component, &engine, &interface, &import_names);
+        #[cfg(not(feature = "wasi-p3"))]
+        if wasi_p3 {
+            return Err(CallError::Backend {
+                runtime: "wasm".into(),
+                message: "the component uses WASI 0.3 (component-model async); this \
+                          fidius-host is built without its `wasi-p3` feature"
+                    .into(),
+            });
+        }
+        // Fail loud on a wasi:http version the host can't satisfy (FIDIUS-A-0005),
+        // ahead of the cryptic wasmtime instantiate error.
         if let Some(message) = wasi_http_incompatibility(import_names.iter().map(String::as_str)) {
             return Err(CallError::Backend {
                 runtime: "wasm".into(),
@@ -1133,6 +1196,10 @@ impl WasmComponentExecutor {
         // and its default-off lookup flag keeps resolution dead, so
         // non-granted guests are byte-identical to pre-0034 behavior.
         let sockets_enabled = capabilities.iter().any(|c| c == "tcp" || c == "udp");
+        // WASI 0.3 beside 0.2 (FIDIUS-T-0212, FIDIUS-A-0012 section 5), under
+        // the `wasi-p3` feature; wasi:http 0.3 under the same two-key gate.
+        #[cfg(feature = "wasi-p3")]
+        p3::add_to_linker(&mut linker, http_enabled)?;
         if sockets_enabled && egress.is_some() {
             linker.allow_shadowing(true);
             ip_name_lookup::add_to_linker::<HostState, FidiusNameLookup>(
@@ -1255,6 +1322,7 @@ impl WasmComponentExecutor {
             config_bytes: None,
             host_tables,
             resolver: default_resolver(),
+            wasi_p3,
         })
     }
 
@@ -1361,6 +1429,7 @@ impl WasmComponentExecutor {
         args: Value,
     ) -> Result<Value, CallError> {
         let m = self.method(method, false)?.clone();
+        self.refuse_streaming_on_wasi_p3(&m)?;
         block_on(async {
             let mut configured;
             let mut fresh;
@@ -1413,6 +1482,10 @@ impl WasmComponentExecutor {
     /// On a configured instance, dropping the future mid-call leaves the
     /// persistent store as the interrupted call left it (FIDIUS-T-0214 decides
     /// what happens next). Fidius adds no timeout: the host wraps the call.
+    ///
+    /// With the `wasi-p3` feature, an `async func` export (WASI 0.3) is called
+    /// through wasmtime's concurrent call API (FIDIUS-T-0212): no thread is
+    /// held while the guest awaits I/O.
     pub async fn call_async(&self, method: usize, args: Value) -> Result<Value, CallError> {
         let m = self.method(method, false)?.clone();
         const NO_PARAMS: &str = "plugin method takes no parameters but an argument was supplied";
@@ -1451,6 +1524,22 @@ impl WasmComponentExecutor {
         }
     }
 
+    /// Streaming methods on a WASI 0.3 component are not supported yet
+    /// (FIDIUS-T-0212 leaves them out): refuse them with a clear error.
+    #[cfg(feature = "streaming")]
+    fn refuse_streaming_on_wasi_p3(&self, m: &WasmMethod) -> Result<(), CallError> {
+        if self.wasi_p3 {
+            return Err(CallError::Backend {
+                runtime: "wasm".into(),
+                message: format!(
+                    "method '{}': streaming calls are not supported on a WASI 0.3 component",
+                    m.name
+                ),
+            });
+        }
+        Ok(())
+    }
+
     /// Call value method `m` with `args` on `store`: type-directed lowering,
     /// the call, and the `result<_, plugin-error>` mapping.
     async fn call_value_on(
@@ -1482,6 +1571,17 @@ impl WasmComponentExecutor {
             }
         };
         let mut out = [Val::Bool(false)];
+        // An async export (WASI 0.3) goes through the concurrent call API
+        // (FIDIUS-T-0212); a sync one through `call_async`.
+        #[cfg(feature = "wasi-p3")]
+        if func_ty.async_() {
+            p3::call_concurrent(store, func, &params, &mut out).await?;
+        } else {
+            func.call_async(&mut *store, &params, &mut out)
+                .await
+                .map_err(wasm_error)?;
+        }
+        #[cfg(not(feature = "wasi-p3"))]
         func.call_async(&mut *store, &params, &mut out)
             .await
             .map_err(wasm_error)?;
@@ -1689,6 +1789,7 @@ impl WasmComponentExecutor {
                 message: format!("method '{}' is not a server-streaming method", m.name),
             });
         }
+        self.refuse_streaming_on_wasi_p3(&m)?;
         let (mut store, instance) = self.instantiate().await?;
         // Bidirectional: seed the input producer the output resource pulls through (lazy,
         // FIDIUS-T-0172). The store moves to the pump thread, so it lives for the stream.
@@ -2333,7 +2434,11 @@ mod wasi_http_version_tests {
     fn newer_minor_or_patch_is_rejected_with_a_clear_message() {
         // A patch ahead of the host ceiling — and a different line — must fail
         // loud, naming versions.
-        for bad in ["wasi:http/types@0.2.13", "wasi:http/types@0.3.0"] {
+        #[cfg(not(feature = "wasi-p3"))]
+        let bads = ["wasi:http/types@0.2.13", "wasi:http/types@0.3.0"];
+        #[cfg(feature = "wasi-p3")]
+        let bads = ["wasi:http/types@0.2.13", "wasi:http/client@0.3.1"];
+        for bad in bads {
             let msg = wasi_http_incompatibility([bad].into_iter())
                 .unwrap_or_else(|| panic!("{bad} should be rejected"));
             assert!(msg.contains("plugin requires wasi:http"), "{msg}");
@@ -2342,6 +2447,13 @@ mod wasi_http_version_tests {
                 "message names the host version: {msg}"
             );
         }
+    }
+
+    /// With `wasi-p3`, the host also provides wasi:http 0.3.0 (FIDIUS-T-0212).
+    #[cfg(feature = "wasi-p3")]
+    #[test]
+    fn wasi_http_0_3_0_is_compatible_with_wasi_p3() {
+        assert!(wasi_http_incompatibility(["wasi:http/client@0.3.0"].into_iter()).is_none());
     }
 
     #[test]

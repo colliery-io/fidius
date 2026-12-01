@@ -6,6 +6,24 @@
 
 ### Added
 
+- **fidius-host loads WASI 0.3 components and calls their async exports
+  (FIDIUS-T-0212, FIDIUS-A-0012).** Behind the new `wasi-p3` feature of
+  `fidius-host`, off by default. **Not for use yet:** the capability grants
+  do not cover the WASI 0.3 interfaces until FIDIUS-T-0213.
+  - One engine and one linker serve both: WASI 0.3 is linked beside 0.2, so
+    every WASI 0.2 component loads and runs as before. wasi:http 0.3 is
+    linked only under the same two keys as 0.2 (the `http` capability and an
+    `EgressPolicy`), and its requests go through the same egress hook.
+  - `WasmComponentExecutor::call_async` calls an `async func` export through
+    wasmtime's concurrent call API: no host thread is held while the guest
+    awaits. The sync `call` blocks on it. The interface hash check and the
+    host-function gate work as for 0.2.
+  - Streaming methods on a WASI 0.3 component are refused with an error.
+  - Without the feature, a WASI 0.3 component is refused at load with an
+    error that names the feature.
+  - Wasmtime 51 marks its `p3` modules experimental; fidius uses them in one
+    module, `executor/wasm/p3.rs`.
+
 - **A WASM guest can depend on the `fidius` facade (FIDIUS-T-0219).** The
   host-only `package` module of `fidius-core`, and its dependencies (`toml`,
   `sha2`, `tar`, `bzip2`, `tempfile`), are now native-only. The `bzip2` C
