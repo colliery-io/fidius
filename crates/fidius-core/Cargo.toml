@@ -17,7 +17,7 @@ serde_json = { workspace = true }
 bincode = { workspace = true }
 thiserror = { workspace = true }
 inventory = { workspace = true }
-tokio = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["rt", "sync", "macros"], optional = true }
 toml = { workspace = true }
 sha2 = { workspace = true }
 tar = { workspace = true }

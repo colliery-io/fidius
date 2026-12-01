@@ -19,7 +19,7 @@ fidius-wit = { path = "../fidius-wit", version = "0.5.10" }
 
 [dev-dependencies]
 fidius-core = { path = "../fidius-core", version = "0.5.10", features = ["async"] }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["time", "macros", "rt-multi-thread"] }
 trybuild = { workspace = true }
 libloading = { workspace = true }
 serde = { workspace = true }

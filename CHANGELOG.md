@@ -6,6 +6,24 @@
 
 ### Added
 
+- **Native async entry points (FIDIUS-A-0012, FIDIUS-T-0207).** For each
+  `async fn` of an interface, a native plugin now also exports a start
+  function. Start returns a call handle at once and runs the method on the
+  plugin's runtime. The plugin calls the host's completion callback exactly
+  once, after the task has stopped, with:
+  - the result;
+  - a plugin error;
+  - a panic;
+  - or the new `STATUS_CANCELLED` after the host cancels.
+
+  The descriptor's `async_drop` is the host's last use of a handle, and
+  cancels a call that still runs. The output is lent to the callback for the
+  call only. The entry points are three new fields at the end of
+  `PluginDescriptor`; read them with `PluginDescriptor::async_methods()`,
+  which checks `descriptor_size`. A plugin built with 0.5.10 loads unchanged.
+  `ABI_VERSION` and interface hashes do not change. An async method whose
+  future is not `Send` still works: it runs on one plugin blocking thread.
+  The host side is FIDIUS-T-0208.
 - **Soak harness `fidius-soak`.** An unpublished crate that calls native and
   WASM fixture plugins from many tasks for a fixed time, with a seeded random
   mix of calls: sync calls, plugin errors, plugin panics, streams read to the

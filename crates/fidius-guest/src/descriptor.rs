@@ -233,7 +233,67 @@ pub struct PluginDescriptor {
     pub construct: Option<unsafe extern "C" fn(*const u8, u32) -> *mut c_void>,
     /// Release an instance previously returned by [`construct`](Self::construct).
     pub destroy: Option<unsafe extern "C" fn(*mut c_void)>,
+    /// Native async entry points (FIDIUS-A-0012): one entry for each `async fn`
+    /// of the interface. Null with `async_method_count == 0` when the
+    /// interface has none. Added after 0.5.10: read it with
+    /// [`async_methods`](Self::async_methods), which checks `descriptor_size`.
+    pub async_methods: *const AsyncMethodEntry,
+    /// Number of entries in `async_methods`.
+    pub async_method_count: u32,
+    /// The host's last use of a call handle that an [`AsyncMethodEntry::start`]
+    /// gave. If the call still runs, it is cancelled. The host calls it exactly
+    /// once for each started call, after the completion or to cancel. `None`
+    /// when the interface has no async method.
+    pub async_drop: Option<unsafe extern "C" fn(*mut c_void)>,
 }
+
+/// The completion callback of a native async call (FIDIUS-A-0012).
+///
+/// Arguments: the host's `ctx` from [`AsyncMethodEntry::start`], a status
+/// (`STATUS_OK`, `STATUS_PLUGIN_ERROR`, `STATUS_PANIC`,
+/// `STATUS_SERIALIZATION_ERROR` or `STATUS_CANCELLED`), and the output bytes.
+/// The output is lent for the duration of the callback only: the host copies
+/// what it needs, and the plugin frees the bytes when the callback returns.
+/// The output is null with length 0 for `STATUS_CANCELLED`.
+///
+/// The plugin calls it exactly once for each started call, on a plugin
+/// thread, after the task has stopped. The host must not block in it and
+/// must not unwind out of it.
+pub type AsyncCompletionFn =
+    unsafe extern "C" fn(ctx: *mut c_void, status: i32, out_ptr: *const u8, out_len: u32);
+
+/// The start function of one async method (FIDIUS-A-0012).
+///
+/// Arguments: the instance, the input bytes (same wire as the sync call), the
+/// completion callback and the host's `ctx`. The plugin decodes the input
+/// before it returns, so the host can free the input at once. It returns a
+/// call handle at once and runs the method on the plugin's runtime. The
+/// handle is never null. The instance must stay alive until the completion.
+pub type AsyncStartFn = unsafe extern "C" fn(
+    instance: *mut c_void,
+    in_ptr: *const u8,
+    in_len: u32,
+    completion: AsyncCompletionFn,
+    ctx: *mut c_void,
+) -> *mut c_void;
+
+/// One native async entry point: the vtable index of an `async fn` method,
+/// and its start function.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AsyncMethodEntry {
+    /// The method's vtable index (its `METHOD_*` constant).
+    pub method_index: u32,
+    /// Start the call.
+    pub start: AsyncStartFn,
+}
+
+/// A `Sync` wrapper for the static table of async entries of a plugin.
+#[repr(transparent)]
+pub struct AsyncMethodTable<const N: usize>(pub [AsyncMethodEntry; N]);
+
+// SAFETY: the entries are a `u32` and a function pointer, immutable statics.
+unsafe impl<const N: usize> Sync for AsyncMethodTable<N> {}
 
 // SAFETY: PluginDescriptor fields are either primitives, pointers to static
 // data, or function pointers. All are immutable after construction and the
@@ -286,6 +346,38 @@ impl PluginDescriptor {
             2 => Ok(BufferStrategyKind::Arena),
             v => Err(v),
         }
+    }
+
+    /// The native async entry points of this plugin (FIDIUS-A-0012).
+    ///
+    /// Empty for a plugin built before the async fields existed (its
+    /// `descriptor_size` ends before them, FIDIUS-A-0002), and for a plugin
+    /// with no `async fn`.
+    ///
+    /// # Safety
+    ///
+    /// `self` must be a valid descriptor of a loaded plugin.
+    pub unsafe fn async_methods(&self) -> &[AsyncMethodEntry] {
+        let end = std::mem::offset_of!(PluginDescriptor, async_drop)
+            + std::mem::size_of::<Option<unsafe extern "C" fn(*mut c_void)>>();
+        if (self.descriptor_size as usize) < end
+            || self.async_methods.is_null()
+            || self.async_method_count == 0
+        {
+            return &[];
+        }
+        unsafe { std::slice::from_raw_parts(self.async_methods, self.async_method_count as usize) }
+    }
+
+    /// The async drop function, or `None` for a plugin built before it
+    /// existed (FIDIUS-A-0002).
+    pub fn async_drop_fn(&self) -> Option<unsafe extern "C" fn(*mut c_void)> {
+        let end = std::mem::offset_of!(PluginDescriptor, async_drop)
+            + std::mem::size_of::<Option<unsafe extern "C" fn(*mut c_void)>>();
+        if (self.descriptor_size as usize) < end {
+            return None;
+        }
+        self.async_drop
     }
 
     /// Check if the given optional method capability bit is set.

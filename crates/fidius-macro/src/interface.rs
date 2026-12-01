@@ -475,6 +475,9 @@ fn generate_descriptor_builder(ir: &InterfaceIR) -> TokenStream {
         /// `plugin_name` must be a static, null-terminated C string.
         /// `vtable` must point to a valid, static `#vtable_name`.
         /// `free_buffer` must be `Some` (PluginAllocated strategy).
+        /// `async_methods` must point to `async_method_count` static entries,
+        /// or be null with a count of 0 (FIDIUS-A-0012).
+        #[allow(clippy::too_many_arguments)]
         pub const unsafe fn #fn_name(
             plugin_name: *const std::ffi::c_char,
             vtable: *const #vtable_name,
@@ -483,6 +486,9 @@ fn generate_descriptor_builder(ir: &InterfaceIR) -> TokenStream {
             method_count: u32,
             construct: Option<unsafe extern "C" fn(*const u8, u32) -> *mut std::ffi::c_void>,
             destroy: Option<unsafe extern "C" fn(*mut std::ffi::c_void)>,
+            async_methods: *const #crate_path::descriptor::AsyncMethodEntry,
+            async_method_count: u32,
+            async_drop: Option<unsafe extern "C" fn(*mut std::ffi::c_void)>,
         ) -> #crate_path::descriptor::PluginDescriptor {
             #crate_path::descriptor::PluginDescriptor {
                 descriptor_size: std::mem::size_of::<#crate_path::descriptor::PluginDescriptor>() as u32,
@@ -501,6 +507,9 @@ fn generate_descriptor_builder(ir: &InterfaceIR) -> TokenStream {
                 trait_metadata_count: #trait_meta_count,
                 construct,
                 destroy,
+                async_methods,
+                async_method_count,
+                async_drop,
             }
         }
     }
