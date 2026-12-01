@@ -111,6 +111,10 @@ pub struct Plugins {
     /// The directory of the native soak fixture, to load it again in the
     /// load-and-unload case.
     pub native_dir: PathBuf,
+    /// A copy of the native soak fixture that no handle holds between
+    /// calls, for the async load-and-unload case: its runtime stops and the
+    /// library unloads (FIDIUS-T-0220).
+    pub native_async_dir: tempfile::TempDir,
     pub native: Arc<PluginHandle>,
     pub native_slow: Arc<PluginHandle>,
     pub hostcall: Arc<PluginHandle>,
@@ -153,6 +157,14 @@ impl Plugins {
         let native_dir = soak.dir().to_path_buf();
         let native = Arc::new(load_native(&native_dir, "SoakImpl"));
         let native_slow = Arc::new(load_native(&native_dir, "SoakSlowImpl"));
+        let native_async_dir = tempfile::TempDir::new().expect("temp dir");
+        std::fs::copy(
+            soak.dylib_path(),
+            native_async_dir
+                .path()
+                .join(soak.dylib_path().file_name().expect("dylib name")),
+        )
+        .expect("copy the soak fixture");
 
         let hc = dylib_fixture(root.join("tests/test-plugin-hostcall")).build();
         let lib = fidius_host::loader::load_library(hc.dylib_path()).expect("load hostcall");
@@ -192,6 +204,7 @@ impl Plugins {
 
         Self {
             native_dir,
+            native_async_dir,
             native,
             native_slow,
             hostcall,

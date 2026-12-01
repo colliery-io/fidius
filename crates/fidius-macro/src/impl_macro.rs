@@ -1448,7 +1448,7 @@ fn generate_shims(
             // async via block_on.
             let method_call = if method.is_async {
                 quote! {
-                    #crate_path::async_runtime::FIDIUS_RUNTIME.block_on(
+                    #crate_path::async_runtime::block_on(
                         (unsafe { &*(instance as *const #impl_ident) }).#method_name(#(#arg_names),*)
                     )
                 }

@@ -90,9 +90,18 @@ await) still works. It runs on one blocking thread of the plugin's runtime,
 and cancel is a signal it reads at each await. The host thread is still free.
 
 A call in flight keeps the plugin instance alive until the plugin's
-completion, also after a cancel or after the host dropped the handle. A
-library whose async runtime has started is never unloaded: the runtime's
-threads run code from the library for the life of the process.
+completion, also after a cancel or after the host dropped the handle.
+
+When the last handle of a library drops, fidius stops the library's async
+runtime and waits for its threads to end, then unloads the library
+(FIDIUS-T-0220). The stop and the unload run on a host thread, never on a
+plugin thread. If a runtime thread is still in plugin code after 5 seconds,
+for example a call stuck in sync code, fidius keeps the library loaded and
+logs why. Two loads of the same file share one runtime; it stops when the
+last handle of either drops. On macOS, a library with thread-local
+variables (every Rust plugin) is never really unloaded by the system; the
+runtime still stops. A plugin built before the stop export existed is
+unloaded as before.
 
 The sync `call_method` of an async method still works. Its shim runs
 `block_on` on the plugin's runtime, and it holds the host thread for the

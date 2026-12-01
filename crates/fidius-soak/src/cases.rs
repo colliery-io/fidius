@@ -42,6 +42,10 @@ pub enum Kind {
     NativeAsyncCancelled,
     /// `call_method_async` on a sync method: the blocking fallback.
     NativeAsyncFallback,
+    /// Load a copy of the soak fixture, call it (async, cancelled, sync shim
+    /// of an async method), drop it: its async runtime stops and the library
+    /// unloads when no other case holds it (FIDIUS-T-0220).
+    NativeAsyncLoadUnload,
     /// The contract of FIDIUS-A-0012 section 7 on the native fixture:
     /// `execute` and `poll`, a time limit on one call in four (FIDIUS-T-0215).
     ContractNative,
@@ -85,6 +89,7 @@ pub const KINDS: &[(Kind, u32)] = &[
     (Kind::NativeAsyncCall, 10),
     (Kind::NativeAsyncCancelled, 5),
     (Kind::NativeAsyncFallback, 5),
+    (Kind::NativeAsyncLoadUnload, 2),
     (Kind::ContractNative, 8),
     #[cfg(feature = "wasi-p3")]
     (Kind::ContractWasm, 8),
@@ -131,6 +136,7 @@ impl Kind {
             Kind::NativeAsyncCall => "native_async_call",
             Kind::NativeAsyncCancelled => "native_async_cancelled",
             Kind::NativeAsyncFallback => "native_async_fallback",
+            Kind::NativeAsyncLoadUnload => "native_async_load_unload",
             Kind::ContractNative => "contract_native",
             #[cfg(feature = "wasi-p3")]
             Kind::ContractWasm => "contract_wasm",
@@ -231,6 +237,32 @@ impl Kind {
                     .call_method_async::<_, String>(METHOD_ECHO, &(s.clone(),))
                     .await;
                 expect_value(r, s)
+            }
+            Kind::NativeAsyncLoadUnload => {
+                let dir = p.native_async_dir.path().to_path_buf();
+                let h = tokio::task::spawn_blocking(move || {
+                    Arc::new(load_native(&dir, "SoakSlowImpl"))
+                })
+                .await
+                .map_err(|e| format!("join: {e}"))?;
+                let ms = rng.below(3) + 1;
+                let r = h.call_method_async::<_, u64>(SLOW_NAP, &(ms,)).await;
+                expect_value(r, ms)?;
+                // Cancelled.
+                let call = h.call_method_async::<_, u64>(SLOW_NAP, &(50u64,));
+                if let Ok(r) = tokio::time::timeout(std::time::Duration::from_millis(1), call).await
+                {
+                    expect_value(r, 50)?;
+                }
+                let r = sync_call::<u64>(&h, SLOW_NAP, (ms,)).await;
+                expect_value(r, ms)?;
+                // The drop of the last reference waits for the stop and the
+                // unload: on the blocking pool. A cancelled call may still
+                // hold it; then its completion drops it.
+                tokio::task::spawn_blocking(move || drop(h))
+                    .await
+                    .map_err(|e| format!("join: {e}"))?;
+                Ok(Outcome::Ok)
             }
             Kind::ContractNative => contract(&p.contract_native, rng).await,
             #[cfg(feature = "wasi-p3")]

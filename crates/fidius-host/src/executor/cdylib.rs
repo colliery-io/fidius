@@ -26,7 +26,6 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use libloading::Library;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -62,7 +61,8 @@ unsafe fn construct_instance(descriptor: *const PluginDescriptor, cfg: &[u8]) ->
 
 /// A handle to a loaded plugin, ready for calling methods.
 ///
-/// Holds an `Arc<Library>` to keep the dylib loaded as long as any handle exists.
+/// Holds an `Arc<PluginLibrary>` to keep the dylib loaded as long as any
+/// handle exists.
 /// Call methods via `call_method()` which handles serialization, FFI, and cleanup.
 ///
 /// `CdylibExecutor` is `Send + Sync`. Plugin methods take `&self` (enforced by
@@ -72,7 +72,7 @@ pub struct CdylibExecutor {
     /// Keeps the library alive for dylib-loaded plugins. `None` for in-process
     /// handles built via [`CdylibExecutor::from_descriptor`] — in-process plugins
     /// live in the current binary's address space and don't need Arc-tracking.
-    _library: Option<Arc<Library>>,
+    _library: Option<Arc<crate::loader::PluginLibrary>>,
     /// Pointer to the `#[repr(C)]` vtable struct in the loaded library.
     vtable: *const c_void,
     /// Pointer to the full descriptor in library memory. Used by metadata
@@ -97,7 +97,7 @@ pub struct CdylibExecutor {
 
 // SAFETY: CdylibExecutor is Send + Sync because:
 // - vtable and free_buffer are function pointers to static code in the loaded library
-// - Arc<Library> is Send + Sync and ensures the library stays loaded
+// - Arc<PluginLibrary> is Send + Sync and ensures the library stays loaded
 // - All access through call_method is read-only (no mutation of handle state)
 //
 // Plugin implementations must be thread-safe (&self methods, no &mut self)
@@ -121,7 +121,7 @@ impl CdylibExecutor {
     /// Create a new CdylibExecutor. Crate-private — use `from_loaded()` instead.
     #[allow(dead_code)]
     pub(crate) fn new(
-        library: Arc<Library>,
+        library: Arc<crate::loader::PluginLibrary>,
         vtable: *const c_void,
         descriptor: *const PluginDescriptor,
         free_buffer: Option<unsafe extern "C" fn(*mut u8, usize)>,
@@ -1013,7 +1013,7 @@ impl PluginExecutor for CdylibExecutor {
 fn pump_stream_handle(
     out_ptr: *mut u8,
     decode_item: fn(&[u8]) -> Result<fidius_core::Value, CallError>,
-    library: Option<Arc<Library>>,
+    library: Option<Arc<crate::loader::PluginLibrary>>,
 ) -> crate::stream::ChunkStream {
     use fidius_core::stream_ffi::FidiusStreamHandle;
     use fidius_core::Value;
@@ -1033,7 +1033,7 @@ fn pump_stream_handle(
     std::thread::spawn(move || {
         // Keep the dylib mapped until this thread is done executing guest
         // code: the consumer can drop its handle (and with it the executor's
-        // `Arc<Library>`) while this detached thread is still inside the
+        // `Arc<PluginLibrary>`) while this detached thread is still inside the
         // guest's `next`/`drop_fn` — without this clone, that `dlclose`
         // unmaps the code mid-execution (a segfault race).
         let _library = library;
@@ -1117,8 +1117,6 @@ fn pump_stream_handle(
 #[cfg(feature = "async")]
 mod async_call {
     use super::*;
-    use std::collections::HashSet;
-    use std::sync::Mutex;
 
     use fidius_core::descriptor::AsyncMethodEntry;
 
@@ -1150,10 +1148,14 @@ mod async_call {
             unsafe { std::slice::from_raw_parts(out_ptr, out_len as usize) }.to_vec()
         };
         // The future may be gone (cancelled): then nobody waits.
-        let _ = ctx.tx.send((status, out));
-        // Dropping `ctx` may drop the last executor reference, which destroys
-        // the instance here, on a plugin thread. The library stays loaded
-        // (`pin_library`), so the plugin's code is still there.
+        let Ctx { tx, _executor } = *ctx;
+        let _ = tx.send((status, out));
+        // Dropping the executor may drop the last reference to it, which
+        // destroys the instance here, on a plugin thread, and may drop the
+        // last reference to the library. Its stop and unload then run on the
+        // host's reaper thread, after this thread has left the plugin's code
+        // (FIDIUS-T-0220); this thread does not wait for them.
+        crate::library::in_callback(move || drop(_executor));
     }
 
     /// The host's side of a started call: its drop is `async_drop`, the
@@ -1171,18 +1173,6 @@ mod async_call {
     impl Drop for Started {
         fn drop(&mut self) {
             unsafe { (self.drop_fn)(self.handle) };
-        }
-    }
-
-    /// Keep a library loaded for the rest of the process once its async
-    /// runtime may run: the runtime's worker threads run code from the
-    /// library, so unloading it would be unsafe (FIDIUS-T-0208).
-    fn pin_library(library: &Arc<Library>) {
-        static PINNED: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
-        let key = Arc::as_ptr(library) as usize;
-        let mut pinned = PINNED.lock().unwrap_or_else(|e| e.into_inner());
-        if pinned.get_or_insert_with(HashSet::new).insert(key) {
-            std::mem::forget(Arc::clone(library));
         }
     }
 
@@ -1265,9 +1255,6 @@ mod async_call {
                 .unwrap_or_else(|e| Err(CallError::Panic(format!("blocking call failed: {e}"))));
             };
 
-            if let Some(library) = &self._library {
-                pin_library(library);
-            }
             let (tx, rx) = tokio::sync::oneshot::channel::<Outcome>();
             let started = {
                 let ctx = Box::into_raw(Box::new(Ctx {
