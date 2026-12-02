@@ -2,19 +2,22 @@
 
 # Changelog
 
-## 0.5.11 — async calls across the plugin boundary (COLLIERY-I-0695)
+## 0.6.0 — async calls across the plugin boundary (COLLIERY-I-0695)
 
 Hosts can await plugin calls on native, WASM and Python plugins, with
 cancel on drop, and WASM guests can export async methods on WASI 0.3. ADR
-FIDIUS-A-0012; initiative COLLIERY-I-0695.
+FIDIUS-A-0012 (amended: a minor release, not a patch); initiative
+COLLIERY-I-0695.
 
 ### Compatibility
 
-The plugin ABI does not change: `ABI_VERSION` is still 500, interface hashes
-do not change, and every 0.5.x plugin (native and WASM) loads.
+**Rebuild native plugins.** `ABI_VERSION` is now 600 (was 500; derived from
+the minor version, FIDIUS-A-0002). A 0.6 host refuses a native (cdylib)
+plugin built with fidius 0.5.x, with `LoadError::IncompatibleAbiVersion`.
+Rebuild it against 0.6. WASM components and Python plugins are not checked
+against `ABI_VERSION`: they load unchanged. Interface hashes do not change.
 
-The Rust API of the crates has breaking changes. Cargo treats 0.5.11 as
-compatible with 0.5.10, so check host code that uses these before an update:
+Rust API changes a host or plugin crate must handle:
 
 - `fidius_core::async_runtime::FIDIUS_RUNTIME` is removed. Use
   `async_runtime::handle()` or `async_runtime::block_on()`.
@@ -35,7 +38,7 @@ Behaviour that changes without a code change:
 - A native plugin's async runtime has 1 worker by default (was one per
   core).
 - A Python plugin with an `async def` method is refused at load.
-- A `.cwasm` file packed before 0.5.11 is not used: the loader compiles the
+- A `.cwasm` file packed before 0.6.0 is not used: the loader compiles the
   component instead. Repack to get ahead-of-time loading back.
 - A library whose async runtime has started is stopped and unloaded when
   its last handle drops (on macOS the system keeps a Rust library loaded;
@@ -49,8 +52,9 @@ Behaviour that changes without a code change:
   cancel; the time limit is the host's (`tokio::time::timeout`). Native
   plugins get async entry points; WASM guests built for `wasm32-wasip3` (Rust
   1.100 or later) get WASI 0.3 async exports. The sync `call_method` does not
-  change. `ABI_VERSION` stays 500, and interface hashes do not change, so
-  every 0.5.x plugin and every WASI 0.2 component loads unchanged. The
+  change. Interface hashes do not change, and every WASI 0.2 component
+  loads unchanged; native plugins must be rebuilt (`ABI_VERSION` 600, see
+  Compatibility). The
   entries below give the parts. New docs page `explanation/async-calls.md`
   (what each backend does, cancel, time limits, limits), and a new example,
   `examples/examples/09_async_calls.rs`, which builds one async plugin as a
@@ -190,8 +194,7 @@ Behaviour that changes without a code change:
   cancels a call that still runs. The output is lent to the callback for the
   call only. The entry points are three new fields at the end of
   `PluginDescriptor`; read them with `PluginDescriptor::async_methods()`,
-  which checks `descriptor_size`. A plugin built with 0.5.10 loads unchanged.
-  `ABI_VERSION` and interface hashes do not change. An async method whose
+  which checks `descriptor_size`. Interface hashes do not change. An async method whose
   future is not `Send` still works: it runs on one plugin blocking thread.
   The host side is FIDIUS-T-0208.
 - **Soak harness `fidius-soak`.** An unpublished crate that calls native and
@@ -291,7 +294,7 @@ Behaviour that changes without a code change:
   FIDIUS-T-0206). **The `wasm` feature of `fidius-host` now needs Rust 1.97
   or later** (wasmtime 51's minimum). No guest-facing change: the guest's
   wasi:http pin stays at 0.2.6, and every existing WASM plugin loads
-  unchanged. `ABI_VERSION` is unchanged.
+  unchanged.
 - **Ported to the wasmtime 51 API, same behaviour:**
   - the egress hook, the response hook's single retry and its body tee use
     wasi-http's new `WasiHttpHooks::send_request`. `authorize` and the tee

@@ -65,7 +65,7 @@ each backend does.
 | Backend | How the call runs | Cancel on drop |
 |---|---|---|
 | Native, `async fn` with an async entry point | On the plugin's own tokio runtime. No host thread waits. | Yes, at the plugin's next await point. |
-| Native, sync method, or a plugin built with fidius 0.5.10 or earlier | The sync call on a tokio blocking thread. | No. The call runs to its end. |
+| Native, sync method | The sync call on a tokio blocking thread. | No. The call runs to its end. |
 | WASM, WASI 0.3 `async func` export | Wasmtime's concurrent call. No host thread waits while the guest awaits. | Yes. The call's store is dropped. |
 | WASM, WASI 0.2 (sync) export | Wasmtime's async call. Host I/O is async; guest code yields at each epoch tick. | Yes. The call's store is dropped. |
 | Python | The sync call on a tokio blocking thread. | No. The call runs to its end. |
@@ -110,9 +110,7 @@ the plugin has its own copy of tokio.
 
 ### Native fallback
 
-A sync method has no async entry point. A plugin built with fidius 0.5.10 or
-earlier has none either: its descriptor ends before the async fields. For
-these, `call_method_async` runs the sync call on a tokio blocking thread
+A sync method has no async entry point. For it, `call_method_async` runs the sync call on a tokio blocking thread
 (`spawn_blocking`). The host's runtime threads stay free, but one blocking
 thread waits for each call. There is no real cancel: dropping the future
 leaves the call to finish.
@@ -174,11 +172,11 @@ method.
   is built again from its config on the next call, without its in-memory
   state.
 - **One call at a time on a configured WASM instance.**
-- **The fallback has no real cancel.** Sync methods of native plugins, native
-  plugins built with fidius 0.5.10 or earlier, and Python plugins run on a
-  blocking thread until the call ends.
-- **A native library whose async runtime has started stays loaded** until
-  the process ends.
+- **The fallback has no real cancel.** Sync methods of native plugins and
+  Python plugins run on a blocking thread until the call ends.
+- **A native library whose runtime does not stop in 5 seconds stays
+  loaded** (a call stuck in sync code). On macOS the system keeps every Rust
+  library loaded; its runtime still stops.
 
 ## The worker count of a native plugin's runtime
 
@@ -225,8 +223,10 @@ experimental and not semver-stable; fidius keeps every use of them in one
 module.
 
 `async` is not part of the interface hash: making a method async does not
-change the hash. `ABI_VERSION` does not change either: the async fields are
-at the end of the descriptor.
+change the hash. The async fields are at the end of the descriptor. They
+shipped in fidius 0.6.0, a minor release, so `ABI_VERSION` moved from 500 to
+600 (FIDIUS-A-0002): a 0.6 host refuses a native plugin built with 0.5.x,
+which must be rebuilt.
 
 ## The example
 

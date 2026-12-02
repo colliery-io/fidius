@@ -25,7 +25,7 @@ The first 8 bytes of every `PluginRegistry`. Used by the host to verify the regi
 | Constant | Value | Description |
 |----------|-------|-------------|
 | `REGISTRY_VERSION` | `1` | Layout version of the `PluginRegistry` struct. |
-| `ABI_VERSION` | `500` (at fidius-core 0.5.x) | Layout version of the `PluginDescriptor` struct. |
+| `ABI_VERSION` | `600` (at fidius-core 0.6.x) | Layout version of the `PluginDescriptor` struct. |
 
 Both are `u32`. The host rejects registries or descriptors with mismatched versions.
 
@@ -61,7 +61,7 @@ Each `PluginRegistry` is constructed once per dylib by `build_registry()` and ca
 | Offset | Size | Field | Type | Description |
 |--------|------|-------|------|-------------|
 | 0 | 4 | `descriptor_size` | `u32` | Size in bytes of this descriptor struct at plugin build time. Host reads this FIRST to detect fields added in later minor versions. See [ADR-0002]. |
-| 4 | 4 | `abi_version` | `u32` | Must equal `ABI_VERSION` (`500` for fidius-core 0.5.x). |
+| 4 | 4 | `abi_version` | `u32` | Must equal `ABI_VERSION` (`600` for fidius-core 0.6.x). |
 | 8 | 8 | `interface_name` | `*const c_char` | Null-terminated UTF-8 C string. Interface trait name. |
 | 16 | 8 | `interface_hash` | `u64` | FNV-1a hash of required method signatures. |
 | 24 | 4 | `interface_version` | `u32` | User-specified version from `#[plugin_interface(version = N)]`. |
@@ -89,7 +89,7 @@ Each `PluginRegistry` is constructed once per dylib by `build_registry()` and ca
 
 Fields added in later releases appear at offsets >= the current `descriptor_size`. Plugins built against an older release report a smaller `descriptor_size`, and host reads for newer fields must check `descriptor_size` before trusting the offset. See [ADR-0002] for the full discipline.
 
-The three async fields (`async_methods`, `async_method_count`, `async_drop`) are such fields. They grew the descriptor from 120 to 144 bytes and did not change `ABI_VERSION`. A plugin built with fidius 0.5.10 or earlier has a `descriptor_size` of 120 or less: the host reads it as a plugin with no async entry points. Read the fields only through `async_methods()` and `async_drop_fn()`, which check `descriptor_size`.
+The three async fields (`async_methods`, `async_method_count`, `async_drop`) are such fields. They grew the descriptor from 120 to 144 bytes. They shipped in fidius 0.6.0, a minor release, so `ABI_VERSION` also moved from 500 to 600 and a 0.5.x plugin does not load. Within the 0.6 line, read the fields only through `async_methods()` and `async_drop_fn()`, which check `descriptor_size`, so a later minor release can add fields after them.
 
 ### PluginDescriptor Helper Methods
 

@@ -53,7 +53,8 @@ fn descriptor_size_and_align() {
     // pointers, 8 bytes each).
     // Grew from 120 → 144 for the native async entry points (FIDIUS-A-0012,
     // FIDIUS-T-0207): table pointer 8, count 4 + 4 padding, async_drop 8. An
-    // additive tail (FIDIUS-A-0002): ABI_VERSION stays 500, and a host reads
+    // additive tail (FIDIUS-A-0002), read through `descriptor_size`. They shipped
+    // in 0.6.0, a minor release, so ABI_VERSION also moved (500 -> 600); a host reads
     // the new fields only through `descriptor_size`.
     let size = size_of::<PluginDescriptor>();
     let align = align_of::<PluginDescriptor>();
@@ -231,9 +232,21 @@ fn magic_bytes_value() {
 #[test]
 fn version_constants() {
     assert_eq!(REGISTRY_VERSION, 1);
-    // ABI_VERSION = MAJOR * 10000 + MINOR * 100 when MAJOR == 0 (pre-1.0 rule).
-    // For fidius-core at 0.5.0: 0 + 500 = 500. See ADR-0002. (Pre-1.0, every
-    // minor bump is an ABI break — cdylib plugins must be recompiled. 0.5.0 broke
-    // the vtable calling convention for configured instances, FIDIUS-A-0006.)
-    assert_eq!(ABI_VERSION, 500);
+    // ABI_VERSION = MAJOR * 10000 + MINOR * 100 when MAJOR == 0 (pre-1.0 rule,
+    // ADR-0002): 500 for 0.5.x, 600 for 0.6.x. Pre-1.0, every minor bump is an
+    // ABI break — cdylib plugins must be recompiled.
+    assert_eq!(ABI_VERSION, expected_abi_version());
+}
+
+/// `ABI_VERSION` as FIDIUS-A-0002 derives it from this crate's version
+/// (pre-1.0: MAJOR * 10000 + MINOR * 100). Derived, not pinned, so a release
+/// bump needs no test change.
+fn expected_abi_version() -> u32 {
+    let major: u32 = env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap();
+    let minor: u32 = env!("CARGO_PKG_VERSION_MINOR").parse().unwrap();
+    if major == 0 {
+        minor * 100
+    } else {
+        major * 10000
+    }
 }

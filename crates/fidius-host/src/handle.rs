@@ -207,7 +207,7 @@ impl PluginHandle {
     /// | Backend | Path | Cancel on drop |
     /// |---|---|---|
     /// | Native, method with an async entry point | the plugin's own runtime; no host thread held while it awaits | yes, at the plugin's next await point |
-    /// | Native, sync method or a plugin built before 0.5.11 | the sync call on a blocking thread | no: the call runs to its end |
+    /// | Native, sync method | the sync call on a blocking thread | no: the call runs to its end |
     /// | WASM, WASI 0.3 `async func` export | wasmtime's concurrent call; no host thread held while the guest awaits | yes: the call's store is dropped |
     /// | WASM, WASI 0.2 (sync) export | wasmtime's async call; host I/O is async, guest code yields at each epoch tick | yes: the call's store is dropped |
     /// | Python | the sync call on a blocking thread | no: the call runs to its end |

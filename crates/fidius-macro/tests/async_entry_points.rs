@@ -368,7 +368,16 @@ fn a_descriptor_from_before_the_async_fields_reads_as_having_none() {
 
 #[test]
 fn abi_version_and_interface_hash_do_not_change() {
-    assert_eq!(ABI_VERSION, 500);
+    // ABI_VERSION follows the crate version (FIDIUS-A-0002); the async entry
+    // points do not change it further.
+    let major: u32 = env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap();
+    let minor: u32 = env!("CARGO_PKG_VERSION_MINOR").parse().unwrap();
+    let expected = if major == 0 {
+        minor * 100
+    } else {
+        major * 10000
+    };
+    assert_eq!(ABI_VERSION, expected);
 
     // The same shapes, sync: `async` is not part of the hash.
     #[plugin_interface(version = 1, buffer = PluginAllocated)]
