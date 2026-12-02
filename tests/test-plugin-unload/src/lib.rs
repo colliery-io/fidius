@@ -43,12 +43,15 @@ pub trait Unloader: Send + Sync {
     /// How many runtime threads have run `nap`, `local_nap` or `workers`,
     /// and how many of those have ended (their thread-local destructor ran).
     fn threads_seen(&self) -> (u64, u64);
+    /// How many `wedge` tasks have started their sync sleep.
+    fn wedges_started(&self) -> u64;
 }
 
 static BUMPS: AtomicU64 = AtomicU64::new(0);
 static HOLDS: AtomicU64 = AtomicU64::new(0);
 static THREADS_MARKED: AtomicU64 = AtomicU64::new(0);
 static THREADS_ENDED: AtomicU64 = AtomicU64::new(0);
+static WEDGES_STARTED: AtomicU64 = AtomicU64::new(0);
 
 /// Counts a thread that ends: its destructor runs when the thread exits.
 struct ThreadMark;
@@ -105,6 +108,7 @@ impl Unloader for UnloaderImpl {
 
     async fn wedge(&self, ms: u64) -> u64 {
         tokio::spawn(async move {
+            WEDGES_STARTED.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(ms));
         });
         ms
@@ -120,6 +124,10 @@ impl Unloader for UnloaderImpl {
             THREADS_MARKED.load(Ordering::SeqCst),
             THREADS_ENDED.load(Ordering::SeqCst),
         )
+    }
+
+    fn wedges_started(&self) -> u64 {
+        WEDGES_STARTED.load(Ordering::SeqCst)
     }
 }
 
