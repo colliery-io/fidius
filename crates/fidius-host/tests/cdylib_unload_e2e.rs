@@ -47,6 +47,7 @@ const HOLDS_STARTED: usize = 4;
 const WEDGE: usize = 5;
 const WORKERS: usize = 6;
 const THREADS_SEEN: usize = 7;
+const WEDGES_STARTED: usize = 8;
 
 const PLUGIN: &str = "UnloaderImpl";
 
@@ -346,6 +347,17 @@ fn a_runtime_that_does_not_stop_in_time_leaves_the_library_loaded() {
             .block_on(h.call_method_async(WEDGE, &(8000u64,)))
             .unwrap();
         assert_eq!(v, 8000);
+        // Wait until the stuck task has really started. A stop drops a task
+        // that has not started, so dropping too early would test the wrong
+        // case (seen in CI on a Linux release build).
+        let t0 = Instant::now();
+        while h.call_method::<_, u64>(WEDGES_STARTED, &()).unwrap() == 0 {
+            assert!(
+                t0.elapsed() < Duration::from_secs(5),
+                "the wedge task did not start"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         // The drop waits for the reaper: about 5 s.
         drop(h);
     });
