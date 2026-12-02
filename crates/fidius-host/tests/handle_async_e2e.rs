@@ -146,7 +146,7 @@ mod wasi_p2 {
         assert!(took >= Duration::from_millis(300), "{took:?}");
         println!("WASI 0.2 call: {took:?}, {ticks} ticks on the same thread");
         assert!(
-            ticks >= 20,
+            ticks >= 3,
             "the thread was held during the request: {ticks} ticks"
         );
     }
@@ -225,7 +225,7 @@ mod python {
         assert!(took >= Duration::from_millis(300), "{took:?}");
         println!("Python call: {took:?}, {ticks} ticks on the runtime thread");
         assert!(
-            ticks >= 20,
+            ticks >= 3,
             "the runtime thread ran the call: {ticks} ticks"
         );
         let name: String = handle

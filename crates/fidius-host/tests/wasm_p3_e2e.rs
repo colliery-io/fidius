@@ -320,7 +320,7 @@ mod p3 {
             assert!(took >= Duration::from_millis(300), "{took:?}");
             let seen = ticks.load(Ordering::Relaxed);
             assert!(
-                seen >= 20,
+                seen >= 3,
                 "the thread was held while the guest awaited: {seen} ticks"
             );
             counter.abort();

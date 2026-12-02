@@ -105,8 +105,12 @@ async fn an_async_call_holds_no_host_thread_while_the_plugin_awaits() {
     ticker.abort();
     assert_eq!(v, 400);
     let n = ticks.load(Ordering::SeqCst);
+    // If the call held this one host thread, the ticker could not run at
+    // all: 0 ticks. A few ticks prove it ran during the call. Not a count of
+    // 400 / 10: the macOS CI runners' timers fire far later than 10 ms (6 and
+    // 10 ticks seen at the v0.6.0 release).
     assert!(
-        n >= 20,
+        n >= 3,
         "the host thread ran only {n} ticks during the call"
     );
 }
