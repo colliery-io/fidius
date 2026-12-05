@@ -18,6 +18,13 @@ let host = PluginHost::builder().egress(policy).tls_roots(roots).build()?;
   WASI 0.3 requests. The egress policy still decides each request.
 - Without `tls_roots`, behaviour does not change.
 
+### Fixed
+
+- Native async calls (FIDIUS-T-0222): when a host awaited a call and then
+  dropped the plugin handle, the drop could return before the plugin's
+  async runtime stopped, because the call still held a reference. The call
+  now releases it before the await returns, so the drop waits for the stop.
+
 ### Compatibility
 
 Additive only. `ABI_VERSION` stays 600: plugins built with 0.6.0 load
