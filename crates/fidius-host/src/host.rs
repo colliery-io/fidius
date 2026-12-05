@@ -43,6 +43,10 @@ pub struct PluginHost {
     /// → no egress (a guest importing `wasi:http` fails closed at load).
     #[cfg(feature = "wasm")]
     egress: Option<Arc<dyn crate::executor::wasm::EgressPolicy>>,
+    /// Extra CA roots for the `wasi:http` HTTPS of every WASM plugin it loads
+    /// (FIDIUS-T-0221). `None`: the public roots only.
+    #[cfg(feature = "wasm")]
+    tls_roots: Option<crate::executor::wasm::TlsRoots>,
 }
 
 /// Builder for configuring a PluginHost.
@@ -56,6 +60,8 @@ pub struct PluginHostBuilder {
     async_workers: Option<u32>,
     #[cfg(feature = "wasm")]
     egress: Option<Arc<dyn crate::executor::wasm::EgressPolicy>>,
+    #[cfg(feature = "wasm")]
+    tls_roots: Option<crate::executor::wasm::TlsRoots>,
 }
 
 impl PluginHostBuilder {
@@ -85,6 +91,8 @@ impl PluginHostBuilder {
             async_workers: None,
             #[cfg(feature = "wasm")]
             egress: None,
+            #[cfg(feature = "wasm")]
+            tls_roots: None,
         }
     }
 
@@ -107,6 +115,26 @@ impl PluginHostBuilder {
     #[cfg(feature = "wasm")]
     pub fn egress_policy(mut self, policy: Arc<dyn crate::executor::wasm::EgressPolicy>) -> Self {
         self.egress = Some(policy);
+        self
+    }
+
+    /// Trust extra CA roots for the outbound HTTPS (`wasi:http`) of every WASM
+    /// plugin this host loads, as well as the public roots (FIDIUS-T-0221). Use
+    /// it when a plugin must reach an internal host whose certificate comes from
+    /// a private CA:
+    ///
+    /// ```ignore
+    /// let roots = TlsRoots::from_pem(std::fs::read("/etc/ssl/private-ca.pem")?)?;
+    /// let host = PluginHost::builder().egress(policy).tls_roots(roots).build()?;
+    /// ```
+    ///
+    /// The roots do not grant egress: a plugin still needs the `http` capability
+    /// and the egress policy still decides each request. Without this call,
+    /// plugins trust the public roots only. Available only with the `wasm`
+    /// feature.
+    #[cfg(feature = "wasm")]
+    pub fn tls_roots(mut self, roots: crate::executor::wasm::TlsRoots) -> Self {
+        self.tls_roots = Some(roots);
         self
     }
 
@@ -158,6 +186,8 @@ impl PluginHostBuilder {
             async_workers: self.async_workers,
             #[cfg(feature = "wasm")]
             egress: self.egress,
+            #[cfg(feature = "wasm")]
+            tls_roots: self.tls_roots,
         })
     }
 }
@@ -656,6 +686,11 @@ impl PluginHost {
         // FIDIUS-A-0006 / CI.3: bind config once via the guest `fidius-configure`
         // export, retaining a persistent store for subsequent method calls.
         let mut executor = executor;
+        // Before `configure`: the configured store takes its TLS config at
+        // instantiation (FIDIUS-T-0221).
+        if let Some(roots) = &self.tls_roots {
+            executor.set_tls_roots(roots.clone());
+        }
         if let Some(cfg) = config {
             executor
                 .configure(cfg)

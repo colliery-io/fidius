@@ -88,6 +88,17 @@ the guest's name lookups, so the policy is handed the name the guest dialed
 `authorize_dns` hook can additionally gate the lookups themselves. See
 [Capabilities & the WASM Sandbox](../../explanation/wasm-capabilities/).
 
+To let plugins reach an HTTPS host whose certificate comes from a private CA,
+add the CA roots to the host:
+
+```rust
+let roots = TlsRoots::from_pem(std::fs::read("/etc/ssl/private-ca.pem")?)?;
+let host = PluginHost::builder().egress(my_policy).tls_roots(roots).build()?;
+```
+
+The host trusts the public roots and these roots for each `wasi:http`
+request.
+
 ## Consume a stream
 
 ```rust
