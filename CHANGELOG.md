@@ -2,6 +2,34 @@
 
 # Changelog
 
+## 0.6.1 — extra CA roots for wasi:http (FIDIUS-T-0221)
+
+A host can trust a private CA for the outbound HTTPS (`wasi:http`) of its
+WASM plugins. ADR FIDIUS-A-0013.
+
+```rust
+let roots = TlsRoots::from_pem(std::fs::read("/etc/ssl/private-ca.pem")?)?;
+let host = PluginHost::builder().egress(policy).tls_roots(roots).build()?;
+```
+
+- New: `TlsRoots`, `TlsRootsError`, `PluginHostBuilder::tls_roots`,
+  `WasmComponentExecutor::set_tls_roots` (`wasm` feature).
+- The host trusts the public roots and the added roots, for WASI 0.2 and
+  WASI 0.3 requests. The egress policy still decides each request.
+- Without `tls_roots`, behaviour does not change.
+
+### Fixed
+
+- Native async calls (FIDIUS-T-0222): when a host awaited a call and then
+  dropped the plugin handle, the drop could return before the plugin's
+  async runtime stopped, because the call still held a reference. The call
+  now releases it before the await returns, so the drop waits for the stop.
+
+### Compatibility
+
+Additive only. `ABI_VERSION` stays 600: plugins built with 0.6.0 load
+unchanged.
+
 ## 0.6.0 — async calls across the plugin boundary (COLLIERY-I-0695)
 
 Hosts can await plugin calls on native, WASM and Python plugins, with

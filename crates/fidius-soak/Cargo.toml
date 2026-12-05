@@ -1,6 +1,6 @@
 [package]
 name = "fidius-soak"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 description = "Soak harness for fidius: a long run of mixed plugin calls with a leak report"
 license = "Apache-2.0"
