@@ -25,6 +25,11 @@ wasm = [
     "dep:bytes",
     "dep:http-body",
     "dep:http-body-util",
+    "dep:hyper",
+    "dep:rustls",
+    "dep:tokio-rustls",
+    "dep:webpki-roots",
+    "tokio/net",
     # The sync calls block on the async guest call (FIDIUS-T-0210):
     # `block_in_place` inside a multi-thread runtime. wasmtime-wasi already
     # depends on tokio with these features, so this adds no new tree.
@@ -87,6 +92,14 @@ http = { version = "1", optional = true }
 bytes = { version = "1", optional = true }
 http-body = { version = "1", optional = true }
 http-body-util = { version = "0.1", optional = true }
+# The `wasi:http` client with extra CA roots (FIDIUS-T-0221): fidius's copy of
+# wasmtime-wasi-http's `default_send_request`, whose TLS config trusts the
+# host's roots too. Same majors and features as wasmtime-wasi-http's own — these
+# add no new tree.
+hyper = { version = "1", features = ["client", "http1"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "logging", "std"], optional = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"], optional = true }
+webpki-roots = { version = "1", optional = true }
 
 [build-dependencies]
 # `resolve-config` gates `use_pyo3_cfgs`/`get`, which build.rs calls. Without
@@ -96,6 +109,8 @@ pyo3-build-config = { version = "0.29", features = ["resolve-config"] }
 
 [dev-dependencies]
 tempfile = "3"
+# A test CA and server certificate for the TLS roots tests (FIDIUS-T-0221).
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "crypto"] }
 # `http::request::Parts` for the egress E2E's test EgressPolicy impls.
 http = "1"
 # Async test driver + combinators for the `streaming` feature tests.

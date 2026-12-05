@@ -35,7 +35,9 @@ use crate::executor::name_lookup::ip_name_lookup;
 
 #[cfg(feature = "wasi-p3")]
 mod p3;
+mod tls;
 use fidius_core::Value;
+pub use tls::{TlsRoots, TlsRootsError};
 use wasmtime::component::{Component, InstancePre, Linker, Val};
 use wasmtime::{Engine, Store};
 use wasmtime_wasi::p2::add_to_linker_async;
@@ -261,6 +263,9 @@ pub trait EgressPolicy: Send + Sync + 'static {
 /// practice).
 struct EgressHooks {
     policy: Option<Arc<dyn EgressPolicy>>,
+    /// The TLS config with the host's extra CA roots (FIDIUS-T-0221). `None`:
+    /// wasi-http's default client, which trusts the public roots only.
+    tls: Option<Arc<rustls::ClientConfig>>,
 }
 
 /// The future that drives a dispatched request's connection after its response
@@ -284,10 +289,23 @@ fn denied() -> SendFuture {
     Box::new(async { Err(HttpError::HttpRequestDenied) })
 }
 
-/// One dispatch through wasi-http's default client. `options` carries the
-/// guest's connect / first-byte / between-bytes timeouts.
-async fn send(request: http::Request<WasiBody>, options: Option<RequestOptions>) -> SendResult {
+/// One dispatch. `options` carries the guest's connect / first-byte /
+/// between-bytes timeouts. With `tls` (the host's extra CA roots,
+/// FIDIUS-T-0221) through fidius's copy of the client; else through wasi-http's
+/// default client, as before (FIDIUS-A-0013).
+async fn send(
+    request: http::Request<WasiBody>,
+    options: Option<RequestOptions>,
+    tls: Option<Arc<rustls::ClientConfig>>,
+) -> SendResult {
     use http_body_util::BodyExt;
+    if let Some(tls) = tls {
+        let (response, io) = tls::send_request(request, options, tls).await?;
+        return Ok((
+            response.map(BodyExt::boxed_unsync),
+            Box::new(io) as IoFuture,
+        ));
+    }
     let (response, io) = wasmtime_wasi_http::default_send_request(request, options).await?;
     Ok((
         response.map(BodyExt::boxed_unsync),
@@ -319,7 +337,11 @@ impl WasiHttpHooks for EgressHooks {
             if policy.authorize(&mut parts).is_err() {
                 return denied();
             }
-            return Box::new(send(http::Request::from_parts(parts, body), options));
+            return Box::new(send(
+                http::Request::from_parts(parts, body),
+                options,
+                self.tls.clone(),
+            ));
         }
 
         // Observing path (FIDIUS-I-0035). The clone MUST be taken before
@@ -334,9 +356,10 @@ impl WasiHttpHooks for EgressHooks {
         // piped after dispatch starts) gets at most `BODY_SETTLE_LIMIT` to
         // finish (FIDIUS-T-0213, Dylan's decision 2026-12-01).
         let policy = Arc::clone(policy);
+        let tls = self.tls.clone();
         Box::new(async move {
             let (teed, capture) = TeeBody::wrap_settled(body, BODY_SETTLE_LIMIT).await;
-            dispatch_observed(policy, original, parts, teed, capture, options).await
+            dispatch_observed(policy, original, parts, teed, capture, options, tls).await
         })
     }
 }
@@ -356,11 +379,16 @@ async fn dispatch_observed(
     body: WasiBody,
     capture: CaptureHandle,
     options: Option<RequestOptions>,
+    tls: Option<Arc<rustls::ClientConfig>>,
 ) -> SendResult {
     // A transport error (`Err`) propagates to the guest exactly as today —
     // `on_response` observes only actual responses.
-    let (first, first_io) =
-        send(http::Request::from_parts(dispatched.clone(), body), options).await?;
+    let (first, first_io) = send(
+        http::Request::from_parts(dispatched.clone(), body),
+        options,
+        tls.clone(),
+    )
+    .await?;
 
     let replay = capture.replayable();
     let directive = policy.on_response(
@@ -386,6 +414,7 @@ async fn dispatch_observed(
     let (second, second_io) = send(
         http::Request::from_parts(retry_parts.clone(), replay_body(bytes)),
         options,
+        tls,
     )
     .await?;
     // Observability only: `retry_available = false`, directive ignored — the
@@ -1027,6 +1056,9 @@ pub struct WasmComponentExecutor {
     /// Embedder egress policy (FIDIUS-I-0027). `Some` + the `http` capability is
     /// the two-key that links `wasi:http`; otherwise egress is impossible.
     egress: Option<Arc<dyn EgressPolicy>>,
+    /// Extra CA roots for `wasi:http` HTTPS (FIDIUS-T-0221). `None`: the public
+    /// roots only.
+    tls_roots: Option<TlsRoots>,
     info: PluginInfo,
     /// FIDIUS-A-0006 / CI.3: when configured, the instance lives in a *persistent*
     /// store (config bound once via the `fidius-configure` export); method calls
@@ -1393,6 +1425,7 @@ impl WasmComponentExecutor {
             methods,
             capabilities,
             egress,
+            tls_roots: None,
             info,
             configured: None,
             rebuilds: std::sync::atomic::AtomicU64::new(0),
@@ -1457,6 +1490,14 @@ impl WasmComponentExecutor {
         }
         guard.insert(name, HostTableRef(table));
         Ok(())
+    }
+
+    /// Trust `roots` for the guest's outbound HTTPS (`wasi:http`), as well as
+    /// the public roots (FIDIUS-T-0221). Call it before [`Self::configure`] and
+    /// before the first call: a store that already exists keeps its TLS config.
+    /// The egress policy still decides each request.
+    pub fn set_tls_roots(&mut self, roots: TlsRoots) {
+        self.tls_roots = Some(roots);
     }
 
     /// Bind config once (FIDIUS-A-0006 / CI.3): instantiate a *persistent* store,
@@ -1790,6 +1831,7 @@ impl WasmComponentExecutor {
             http_ctx: WasiHttpCtx::new(),
             hooks: EgressHooks {
                 policy: self.egress.clone(),
+                tls: self.tls_roots.as_ref().map(TlsRoots::client_config),
             },
             client_stream: None,
             host_tables: self.host_tables.clone(),
@@ -2797,7 +2839,7 @@ mod response_hook_dispatch_tests {
             .authorize(&mut parts)
             .expect("first authorize allows");
         let (teed, capture) = TeeBody::wrap(ChannelShapedEmpty.boxed_unsync());
-        dispatch_observed(policy, original, parts, teed, capture, config()).await
+        dispatch_observed(policy, original, parts, teed, capture, config(), None).await
     }
 
     /// The motivating policy: stamps a credential, refreshes it on 401.
@@ -2982,7 +3024,7 @@ mod response_hook_dispatch_tests {
         policy.authorize(&mut parts).unwrap();
         let big = bytes::Bytes::from(vec![0u8; 2 * crate::executor::body_tee::REPLAY_CAP]);
         let (teed, capture) = TeeBody::wrap(replay_body(big));
-        let resp = dispatch_observed(policy, original, parts, teed, capture, config())
+        let resp = dispatch_observed(policy, original, parts, teed, capture, config(), None)
             .await
             .expect("401 forwards");
         assert_eq!(resp.0.status(), http::StatusCode::UNAUTHORIZED);
@@ -3029,7 +3071,7 @@ mod response_hook_dispatch_tests {
             .boxed_unsync()
         };
         let (teed, capture) = TeeBody::wrap(body);
-        let resp = dispatch_observed(policy, original, parts, teed, capture, config())
+        let resp = dispatch_observed(policy, original, parts, teed, capture, config(), None)
             .await
             .expect("401 forwards");
         assert_eq!(resp.0.status(), http::StatusCode::UNAUTHORIZED);

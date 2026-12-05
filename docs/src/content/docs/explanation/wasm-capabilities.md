@@ -369,6 +369,36 @@ match fidius_guest::http::send(req) {
 The bare `get`/`post` helpers apply no fidius timeout (the host/runtime default
 applies); reach for `Request::…​.timeout(…)` + `send` when you need a bound.
 
+### HTTPS to a private CA: `tls_roots`
+
+The host makes each `wasi:http` request for the guest. By default, the host
+trusts only the public CA roots (the webpki roots). It does not read the trust
+store of the operating system. Thus a request to an internal host whose
+certificate comes from a private CA fails with a TLS error.
+
+To trust a private CA, give its PEM bundle to the host builder:
+
+```rust
+use fidius_host::{PluginHost, TlsRoots};
+
+let roots = TlsRoots::from_pem(std::fs::read("/etc/ssl/private-ca.pem")?)?;
+let host = PluginHost::builder()
+    .egress(my_policy)
+    .tls_roots(roots)
+    .build()?;
+```
+
+- The roots apply to each WASM plugin that the host loads, for WASI 0.2 and
+  WASI 0.3 requests.
+- The host trusts the public roots and the added roots.
+- The roots do not give egress. The plugin must declare `http`, and your
+  policy must allow each request.
+- `TlsRoots::from_pem` reads each `CERTIFICATE` block and ignores other blocks.
+  It returns an error if the bundle has no certificate or if a certificate is
+  not valid.
+- A low-level `WasmComponentExecutor` takes the roots with
+  `set_tls_roots(roots)`. Call it before `configure` and before the first call.
+
 ### Version compatibility (the contract)
 
 `fidius_guest::http` pins **one** `wasi:http` version for the whole ecosystem
@@ -551,6 +581,11 @@ socket). *Unify the contract, not the capabilities.*
 > wasm-friendly crypto provider; `ring`/`aws-lc-rs` can be awkward on wasm, so
 > this is a layer to clear in the driver, independent of the egress mechanism
 > above.
+>
+> The guest's TLS stack selects its own CA roots. The host `tls_roots` setting
+> applies only to `wasi:http`. To trust a private CA over a socket, put the
+> roots in the guest, or grant a read-only directory (`fs:ro:<dir>`) that holds
+> the PEM bundle and load it in the guest.
 
 ## WASI 0.3 guests
 

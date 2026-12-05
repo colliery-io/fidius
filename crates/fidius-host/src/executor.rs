@@ -60,7 +60,7 @@ pub use python::Pyo3Executor;
 #[cfg(feature = "wasm")]
 pub use wasm::{
     precompile_component, validate_component, EgressDenied, EgressPolicy, ResponseDirective,
-    TcpTarget, WasmComponentExecutor, WasmMethod,
+    TcpTarget, TlsRoots, TlsRootsError, WasmComponentExecutor, WasmMethod,
 };
 
 /// The surface every execution backend shares.
