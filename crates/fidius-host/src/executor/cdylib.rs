@@ -1147,15 +1147,20 @@ mod async_call {
             // The output is lent for this call only: copy it.
             unsafe { std::slice::from_raw_parts(out_ptr, out_len as usize) }.to_vec()
         };
-        // The future may be gone (cancelled): then nobody waits.
         let Ctx { tx, _executor } = *ctx;
-        let _ = tx.send((status, out));
-        // Dropping the executor may drop the last reference to it, which
-        // destroys the instance here, on a plugin thread, and may drop the
-        // last reference to the library. Its stop and unload then run on the
-        // host's reaper thread, after this thread has left the plugin's code
-        // (FIDIUS-T-0220); this thread does not wait for them.
+        // Drop the call's reference to the executor BEFORE the result is
+        // sent (FIDIUS-T-0222). Then, when a caller's await returns, the call
+        // holds no reference: a host that awaits and then drops its handle
+        // drops the last one, and its stop waits as a sync drop does.
+        //
+        // When the host has already dropped its handle, this is the last
+        // reference: the instance is destroyed here, on a plugin thread, and
+        // the library's stop and unload run on the host's reaper thread,
+        // after this thread has left the plugin's code (FIDIUS-T-0220); this
+        // thread does not wait for them.
         crate::library::in_callback(move || drop(_executor));
+        // The future may be gone (cancelled): then nobody waits.
+        let _ = tx.send((status, out));
     }
 
     /// The host's side of a started call: its drop is `async_drop`, the
