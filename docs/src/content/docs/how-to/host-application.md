@@ -123,7 +123,7 @@ To let plugins reach an HTTPS host whose certificate comes from a private CA,
 add the CA roots to the host:
 
 ```rust
-use fidius_host::TlsRoots; // add `fidius-host` with its `wasm` feature
+use fidius::TlsRoots;
 
 let roots = TlsRoots::from_pem(std::fs::read("/etc/ssl/private-ca.pem")?)?;
 let host = PluginHost::builder().egress(my_policy).tls_roots(roots).build()?;

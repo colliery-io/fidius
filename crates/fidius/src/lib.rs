@@ -162,8 +162,16 @@ pub use fidius_core::async_runtime;
 #[cfg(feature = "host")]
 pub use fidius_host::{
     CallError, HostImportInfo, LoadError, LoadedLibrary, LoadedPlugin, PluginExecutor,
-    PluginHandle, PluginHost, PluginHostBuilder, PluginInfo, PluginRuntimeKind,
+    PluginHandle, PluginHost, PluginHostBuilder, PluginInfo, PluginLibrary, PluginRuntimeKind,
 };
+
+/// Package functions for a host: unpack, verify, read the manifest, build.
+#[cfg(feature = "host")]
+pub use fidius_host::package;
+
+/// Signature checks for a host: a library and a package.
+#[cfg(feature = "host")]
+pub use fidius_host::signing;
 
 // Host-import discovery + the generic bind gate for the plugin → host
 // callback channel. Generated `<Trait>Binding::bind` goes through this.
@@ -198,7 +206,9 @@ pub use fidius_host::{ChunkStream, StreamExecutor};
 // `EgressPolicy::authorize` impl can name `http_types::request::Parts` without depending on
 // `http` directly. Requires the `wasm` feature.
 #[cfg(feature = "wasm")]
-pub use fidius_host::{http_types, EgressDenied, EgressPolicy, ResponseDirective, TcpTarget};
+pub use fidius_host::{
+    http_types, EgressDenied, EgressPolicy, ResponseDirective, TcpTarget, TlsRoots, TlsRootsError,
+};
 
 // Re-export inventory so fidius_plugin_registry!() works via fidius_core
 pub use fidius_core::inventory;
@@ -227,10 +237,15 @@ mod facade_host_surface {
         _kind: crate::PluginRuntimeKind,
         _loaded: &crate::LoadedPlugin,
         _lib: &crate::LoadedLibrary,
+        _library: &crate::PluginLibrary,
+        _package_err: &crate::package::PackageError,
+        _manifest: &crate::package::PackageManifest<()>,
         _exec: &dyn crate::PluginExecutor,
         _call_err: &crate::CallError,
         _load_err: &crate::LoadError,
     ) {
+        let _ = crate::package::verify_package;
+        let _ = crate::signing::verify_signature;
     }
 }
 
@@ -240,6 +255,10 @@ mod facade_wasm_surface {
     fn names(
         _policy: &dyn crate::EgressPolicy,
         _denied: crate::EgressDenied,
+        _response: crate::ResponseDirective,
+        _tcp: &crate::TcpTarget<'_>,
+        _roots: crate::TlsRoots,
+        _roots_err: &crate::TlsRootsError,
         // the `http` crate, for `EgressPolicy::authorize`'s `&mut http::request::Parts`.
         _parts: &crate::http_types::request::Parts,
         _uri: &crate::http_types::Uri,
