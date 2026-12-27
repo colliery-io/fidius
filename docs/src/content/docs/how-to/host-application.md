@@ -11,25 +11,53 @@ runnable counterpart under [`examples/`](https://github.com/colliery-io/fidius/t
 Enable the host surface on the `fidius` facade:
 
 ```toml
-fidius = { version = "0.5", features = ["streaming"] } # implies "host"
+fidius = { version = "0.6", features = ["streaming"] } # implies "host"
 ```
 
 ## Build a host and load a plugin
 
+A native plugin, by the name of its type:
+
 ```rust
-use fidius::PluginHost;
+use fidius::{PluginHandle, PluginHost};
+use test_plugin_smoke::CalculatorClient; // the interface crate, feature `host`
 
 let host = PluginHost::builder()
-    .search_path("./plugins")        // where packages live
-    .require_signature(true)         // optional: enforce Ed25519 signatures
-    .trusted_keys(&keys)
+    .search_path(plugins) // the folder of the built libraries
     .build()?;
 
-let handle = host.load("my-plugin", &MyTrait_DESCRIPTOR)?;        // cdylib
-// host.load_wasm("…", &MyTrait_WASM_DESCRIPTOR)?                  // WASM package
-// host.load_python("…", &MyTrait_PYTHON_DESCRIPTOR)?             // Python package
-let out: Out = handle.call_method(METHOD_GREET, &(input,))?;
+// The name is the type that has `#[plugin_impl]`, not the crate or the file.
+let plugin = host.load("BasicCalculator")?;
+let handle = PluginHandle::from_loaded(plugin);
+
+let client = CalculatorClient::from_handle(handle);
+let sum = client.add_direct(&3, &7)?;
 ```
+
+This is `examples/10_load_a_library`. Without the typed client, call a method by
+its index on the handle. The interface crate has a constant for each index:
+
+```rust
+use test_plugin_smoke::__fidius_Calculator::METHOD_ADD_DIRECT;
+
+let sum: i64 = handle.call_method(METHOD_ADD_DIRECT, &(3i64, 7i64))?;
+```
+
+Python and WASM plugins are packages. Load them by the package name, with the
+descriptor that the interface crate generates. These calls give the handle at
+once, and the typed client works the same:
+
+```rust
+// WASM, with the feature `wasm`
+let handle = host.load_wasm("my-package", &MyTrait_WASM_DESCRIPTOR)?;
+// or Python, with the feature `python` of `fidius-host`
+// let handle = host.load_python("my-package", &MyTrait_PYTHON_DESCRIPTOR)?;
+let client = MyTraitClient::from_handle(handle);
+```
+
+To refuse plugins with no trusted signature, add `.require_signature(true)` and
+`.trusted_keys(&keys)` to the builder. See
+[Signing and Verifying Plugins](../../tutorials/signing-plugins/).
 
 In-process (the plugin is linked into the host binary) uses
 `PluginHandle::find_in_process_descriptor(name)` + `from_descriptor` — see
@@ -42,7 +70,8 @@ differently-configured instances coexist (see [Configured Instances](../../expla
 
 ```rust
 let src = host.load_wasm_configured("rest-source", &Source_WASM_DESCRIPTOR, &cfg)?;
-// cdylib: PluginHandle::configure_in_process(desc, &cfg)?
+// library: PluginHandle::configure_from_loaded(host.load(name)?, &cfg)?
+// in-process: PluginHandle::configure_in_process(desc, &cfg)?
 // python: host.load_python_configured(name, &desc, &cfg)?
 ```
 `examples/02_configure`.
@@ -71,6 +100,8 @@ See [Async Calls](../../explanation/async-calls/) and
 
 ## Brokered egress (WASM): HTTP and raw TCP
 
+This section needs the `wasm` feature.
+
 A sandboxed connector gets outbound reach only with the two-key gate — the package
 declares the capability (`"http"`, `"tcp"`, or `"udp"`) **and** the host supplies
 an `EgressPolicy`:
@@ -92,6 +123,8 @@ To let plugins reach an HTTPS host whose certificate comes from a private CA,
 add the CA roots to the host:
 
 ```rust
+use fidius_host::TlsRoots; // add `fidius-host` with its `wasm` feature
+
 let roots = TlsRoots::from_pem(std::fs::read("/etc/ssl/private-ca.pem")?)?;
 let host = PluginHost::builder().egress(my_policy).tls_roots(roots).build()?;
 ```
