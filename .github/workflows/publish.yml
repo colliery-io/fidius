@@ -51,6 +51,9 @@ jobs:
             exit 1
           fi
 
+      - name: Verify the versions in the docs
+        run: python3 .github/scripts/check_docs_versions.py
+
       - name: Run tests
         run: cargo test --workspace --release
 

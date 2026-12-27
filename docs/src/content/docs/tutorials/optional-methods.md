@@ -36,6 +36,17 @@ supports an optional method before calling it.
 3. Check capabilities from the host before calling
 4. Understand what happens when an older plugin lacks the optional method
 
+## Before you start: keep the old plugin
+
+Step 5 loads a plugin from before the change. Copy the library that you built in
+[Your First Plugin](../your-first-plugin/) (on Linux the file is
+`libcalculator_plugin.so`):
+
+```bash
+mkdir old
+cp target/debug/libcalculator_plugin.dylib old/
+```
+
 ## Step 1: Add the optional method to the interface
 
 Open `calculator-interface/src/lib.rs` and add a `multiply` method annotated
@@ -100,7 +111,7 @@ Open `calculator-plugin/src/lib.rs` and add the `multiply` implementation:
 
 ```rust
 use calculator_interface::{
-    plugin_impl, Calculator,
+    plugin_impl, Calculator, __fidius_Calculator,
     AddInput, AddOutput,
     MulInput, MulOutput,
 };
@@ -122,7 +133,7 @@ impl Calculator for BasicCalculator {
     }
 }
 
-fidius_core::fidius_plugin_registry!();
+fidius::fidius_plugin_registry!();
 ```
 
 When `#[plugin_impl(Calculator)]` sees that the impl block includes `multiply`,
@@ -139,8 +150,7 @@ implement it:
 
 ```rust
 use calculator_interface::{AddInput, CalculatorClient, MulInput};
-use fidius::CallError;
-use fidius_host::{PluginHandle, PluginHost};
+use fidius_host::{CallError, PluginHandle, PluginHost};
 
 fn main() {
     let plugin_dir = std::env::args()
@@ -200,88 +210,29 @@ add(3, 7) = 10
 multiply(4, 5) = 20
 ```
 
-## Step 5: Simulate an old plugin without multiply
+## Step 5: Load the old plugin
 
-To see what happens when a plugin does not implement the optional method,
-create a second plugin crate that only implements `add`:
-
-```bash
-mkdir -p calculator-plugin-v1/src
-```
-
-### calculator-plugin-v1/Cargo.toml
-
-```toml
-[package]
-name = "calculator-plugin-v1"
-version = "0.1.0"
-edition = "2021"
-
-[lib]
-crate-type = ["cdylib"]
-
-[dependencies]
-calculator-interface = { path = "../calculator-interface" }
-fidius-core = { version = "0.1" }
-serde = { version = "1", features = ["derive"] }
-```
-
-### calculator-plugin-v1/src/lib.rs
-
-Notice that `multiply` is **not** implemented. The Rust compiler does not
-require it because the `#[plugin_interface]` macro treats optional methods as
-having default implementations in the vtable:
-
-```rust
-use calculator_interface::{plugin_impl, Calculator, AddInput, AddOutput};
-
-pub struct LegacyCalculator;
-
-#[plugin_impl(Calculator)]
-impl Calculator for LegacyCalculator {
-    fn add(&self, input: AddInput) -> AddOutput {
-        AddOutput {
-            result: input.a + input.b,
-        }
-    }
-}
-
-fidius_core::fidius_plugin_registry!();
-```
-
-Add `"calculator-plugin-v1"` to the workspace members in the root
-`Cargo.toml`:
-
-```toml
-# Cargo.toml
-[workspace]
-resolver = "2"
-members = [
-    "calculator-interface",
-    "calculator-plugin",
-    "calculator-plugin-v1",
-    "calculator-host",
-]
-```
-
-Rebuild, then run:
+Run the host with the plugin that you kept. It was built from the interface that
+had only `add`:
 
 ```bash
-cargo build
-cargo run --bin calculator-host -- target/debug/
+cargo run --bin calculator-host -- old/
 ```
-
-If the host loads `LegacyCalculator` (change the name in the `host.load(...)`
-call), the output will be:
 
 ```
 add(3, 7) = 10
 multiply is not supported by this plugin
 ```
 
-The plugin loads without error. The capability bit 0 is `0` because
-`LegacyCalculator` does not implement `multiply`. The host's
-`has_capability(0)` check returns `false`, and the host skips the call.
+The old plugin loads with no error, because optional methods are not in the
+interface hash. Its capability bit 0 is not set, so the client does not call
+`multiply` and gives `CallError::NotImplemented`.
+
+:::note
+A native plugin that you build against the new interface must implement
+`multiply`: Rust requires each method of a trait. "Optional" is for the plugins
+that are older than the method.
+:::
 
 ## Python and WASM plugins
 

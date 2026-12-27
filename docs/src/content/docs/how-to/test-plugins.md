@@ -27,7 +27,7 @@ All helpers are `pub` in `fidius-test`. Add it under `[dev-dependencies]`:
 
 ```toml
 [dev-dependencies]
-fidius-test = "0.0.5"
+fidius-test = "0.6"
 ```
 
 The `fidius init-plugin` and `fidius init-host` scaffolds add this automatically.
@@ -43,7 +43,7 @@ finishes in milliseconds because there's no dylib build and no `dlopen`.
 
 ```rust
 // In your plugin's src/lib.rs
-use my_plugin_api::{plugin_impl, MyTrait};
+use my_plugin_api::{plugin_impl, MyTrait, __fidius_MyTrait};
 
 pub struct MyPlugin;
 
@@ -81,7 +81,7 @@ fidius = { version = "..." }
 
 [dev-dependencies]
 my-plugin-api = { path = "...", features = ["host"] }   # tests: host feature on
-fidius-test = "0.0.5"
+fidius-test = "0.6"
 ```
 
 Cargo unifies features per target, so the cdylib build does not pull

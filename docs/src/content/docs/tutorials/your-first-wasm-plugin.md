@@ -45,8 +45,9 @@ artifact a Python author produces (see
 
 A WASM plugin crate is **wasm-only**: it depends on `fidius-guest` (the
 wasm-buildable subset of the fidius runtime — interface hashing, descriptors, the
-value model) plus the macros and `wit-bindgen`. It does **not** depend on the
-full `fidius` facade, which is host-side and won't compile to wasm.
+value model) plus the macros and `wit-bindgen`. The `fidius` facade also builds
+for WASM: with it, use `crate = "fidius"` on both macros. This tutorial uses the
+two smaller crates.
 
 ```toml
 # Cargo.toml
@@ -59,8 +60,8 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-fidius-guest = "0.3"
-fidius-macro = "0.3"
+fidius-guest = "0.6"
+fidius-macro = "0.6"
 wit-bindgen = "0.44"
 
 # Keep the component small.
@@ -277,7 +278,7 @@ fn main() {
 ```toml
 # Cargo.toml
 [build-dependencies]
-fidius-build = "0.3"
+fidius-build = "0.6"
 ```
 
 On `cargo build`, `emit_wit()` parses your `src/lib.rs`, regenerates

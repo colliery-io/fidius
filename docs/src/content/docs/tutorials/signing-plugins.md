@@ -130,7 +130,7 @@ First, add `ed25519-dalek` to the host's `Cargo.toml`:
 ```toml
 [dependencies]
 calculator-interface = { path = "../calculator-interface", features = ["host"] }
-fidius-host = { version = "0.1" }
+fidius-host = "0.6"
 ed25519-dalek = "2"
 ```
 
