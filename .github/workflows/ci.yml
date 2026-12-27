@@ -53,6 +53,10 @@ jobs:
           else
             cargo test --workspace
           fi
+      # The code of the host how-to page (FIDIUS-T-0226).
+      - name: Run the library example
+        if: matrix.profile == 'dev'
+        run: cargo run -p fidius-examples --example 10_load_a_library
       # No crate of the workspace turns on `python` of fidius-host, so the step
       # above does not run its Python tests (FIDIUS-T-0227).
       - name: Run Python-backend tests

@@ -2,9 +2,11 @@
 
 # fidius examples
 
-Runnable, self-contained host programs — each defines an interface + an
-**in-process** plugin and drives it through the `PluginHost`/`PluginHandle` API.
-No artifact building, no toolchain: `cargo run -p fidius-examples --example <name>`.
+Runnable host programs. Each defines an interface and a plugin, and drives it
+through the `PluginHost`/`PluginHandle` API:
+`cargo run -p fidius-examples --example <name>`. Examples 01 to 08 have the
+plugin in the same program, so they build no other artifact. 09 and 10 build a
+plugin library first.
 
 | Example | Pattern (host-side composition) |
 | --- | --- |
@@ -17,9 +19,10 @@ No artifact building, no toolchain: `cargo run -p fidius-examples --example <nam
 | `07_client_streaming` | **Client-streaming** — the host produces a stream the plugin pulls and reduces (lazy producer; unbounded input, bounded memory). |
 | `08_host_functions` | **Host functions** — the plugin calls back into the host mid-execution (`#[host_interface]`): release/reclaim a host-owned slot, the reentrant host → plugin → host path. |
 | `09_async_calls` | **Async calls** — one async plugin built as a native library and as a WASI 0.3 component; `call_method_async` with a time limit, cancel on drop, many calls in flight. Builds `async-plugin/`. Both halves: `cargo +1.100.0 run -p fidius-examples --features wasi-p3 --example 09_async_calls` (Rust 1.100+, target `wasm32-wasip3`); without the feature, the native half only. |
+| `10_load_a_library` | Load a plugin from a **built library** and call it through the typed client. The code of the host how-to page. Builds `tests/test-plugin-smoke`. |
 
 Examples 01 to 08 use the **in-process** cdylib path (the plugin is linked into the example
-binary) so they're self-contained; 09 builds its plugin with cargo. The same host API loads dylib / WASM / Python
+binary) so they're self-contained; 09 and 10 build their plugin with cargo. The same host API loads dylib / WASM / Python
 packages — see `PluginHost::load`, `load_wasm`, `load_python` (and their
 `*_configured` / `*_with_egress` variants), exercised end-to-end in
 `crates/fidius-host/tests/` and walked through in `docs/`.
