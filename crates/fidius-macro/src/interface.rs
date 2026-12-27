@@ -556,6 +556,8 @@ fn generate_client(ir: &InterfaceIR) -> TokenStream {
     let crate_path = &ir.attrs.crate_path;
     let companion_mod = format_ident!("__fidius_{}", trait_name);
     let hash_name = format_ident!("{}_INTERFACE_HASH", trait_name);
+    let py_descriptor = format_ident!("{}_PYTHON_DESCRIPTOR", trait_name);
+    let wasm_descriptor = format_ident!("{}_WASM_DESCRIPTOR", trait_name);
 
     let methods: Vec<TokenStream> = ir
         .methods
@@ -739,6 +741,20 @@ fn generate_client(ir: &InterfaceIR) -> TokenStream {
             }
 
             #(#methods)*
+        }
+
+        #[cfg(feature = "host")]
+        impl #crate_path::TypedClient for #client_name {
+            fn interface() -> #crate_path::PluginInterface {
+                #crate_path::PluginInterface::new(
+                    &#companion_mod::#py_descriptor,
+                    &#companion_mod::#wasm_descriptor,
+                )
+            }
+
+            fn from_handle(handle: #crate_path::PluginHandle) -> Self {
+                Self { handle }
+            }
         }
     }
 }

@@ -163,7 +163,7 @@ pub use fidius_core::async_runtime;
 pub use fidius_host::{
     CallError, HostFunctions, HostImportInfo, LoadError, LoadOptions, LoadedLibrary, LoadedPlugin,
     PluginExecutor, PluginHandle, PluginHost, PluginHostBuilder, PluginInfo, PluginInterface,
-    PluginLibrary, PluginRuntimeKind,
+    PluginLibrary, PluginRuntimeKind, TypedClient,
 };
 
 /// Package functions for a host: unpack, verify, read the manifest, build.

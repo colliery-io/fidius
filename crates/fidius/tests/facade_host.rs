@@ -50,3 +50,26 @@ fn host_function_bind_gate_is_reachable_through_facade() {
     let msg = format!("{err}");
     assert!(msg.contains("CloacinaHost") && msg.contains("v2") && msg.contains("v1"));
 }
+
+/// An interface crate that re-exports fidius, as in the white-label how-to.
+#[allow(dead_code)]
+mod white_label {
+    pub use fidius;
+
+    #[fidius::plugin_interface(
+        version = 1,
+        buffer = PluginAllocated,
+        crate = "crate::white_label::fidius"
+    )]
+    pub trait Labelled: Send + Sync {
+        fn label(&self) -> String;
+    }
+}
+
+#[test]
+fn typed_client_works_with_a_different_crate_path() {
+    fn name<C: fidius::TypedClient>() -> &'static str {
+        C::interface().name()
+    }
+    assert_eq!(name::<white_label::LabelledClient>(), "Labelled");
+}

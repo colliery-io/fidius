@@ -28,6 +28,7 @@ pub mod package;
 pub mod signing;
 #[cfg(feature = "streaming")]
 pub mod stream;
+mod typed_client;
 pub mod types;
 
 pub use error::{CallError, LoadError};
@@ -39,6 +40,7 @@ pub use load_options::{LoadOptions, PluginInterface};
 pub use loader::{LoadedLibrary, LoadedPlugin, PluginLibrary};
 #[cfg(feature = "streaming")]
 pub use stream::{ChunkStream, StreamExecutor};
+pub use typed_client::TypedClient;
 pub use types::{PluginInfo, PluginRuntimeKind};
 // The WASM egress contract (FIDIUS-I-0027): an embedder names these to implement an
 // `EgressPolicy` for `PluginHost::builder().egress(..)`. Lifted to the crate root so
