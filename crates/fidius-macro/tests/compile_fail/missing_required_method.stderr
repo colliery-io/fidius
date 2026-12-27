@@ -1,0 +1,20 @@
+error[E0046]: not all trait items implemented, missing: `say`
+  --> tests/compile_fail/missing_required_method.rs:34:1
+   |
+25 |     fn say(&self) -> String;
+   |     ------------------------ `say` from trait
+...
+34 | impl Speaker for Mute {
+   | ^^^^^^^^^^^^^^^^^^^^^ missing `say` in implementation
+
+error[E0080]: evaluation panicked: the plugin does not implement the method `say`
+  --> tests/compile_fail/missing_required_method.rs:33:1
+   |
+33 | #[plugin_impl(Speaker)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `__FIDIUS_VTABLE_Mute` failed inside this call
+   |
+note: inside `Speaker_VTableBuilder::finish`
+  --> tests/compile_fail/missing_required_method.rs:23:1
+   |
+23 | #[plugin_interface(version = 2, buffer = PluginAllocated)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here

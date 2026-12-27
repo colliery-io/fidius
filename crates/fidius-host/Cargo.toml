@@ -115,7 +115,8 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem",
 http = "1"
 # Async test driver + combinators for the `streaming` feature tests.
 futures = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+# `test-util`: a paused clock for tests that measure time.
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time", "test-util"] }
 ed25519-dalek = { workspace = true }
 serde = { workspace = true }
 # The macros, so the macro_wasm E2E can define an interface and use the

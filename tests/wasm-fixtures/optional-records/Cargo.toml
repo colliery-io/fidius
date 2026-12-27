@@ -1,0 +1,28 @@
+# WASM author fixture (FIDIUS-T-0240): a plugin with a user record leaves out an
+# optional method. build.rs writes the WIT from the source.
+[workspace]
+
+[package]
+name = "optional-records"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+host = []
+
+[dependencies]
+fidius-guest = { path = "../../../crates/fidius-guest" }
+fidius-macro = { path = "../../../crates/fidius-macro" }
+wit-bindgen = "0.44"
+
+[build-dependencies]
+fidius-build = { path = "../../../crates/fidius-build" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

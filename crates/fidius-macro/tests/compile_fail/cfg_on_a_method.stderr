@@ -1,0 +1,5 @@
+error: `#[cfg]` on a method of a `#[plugin_impl]` block is not supported: write one block for each configuration, and put the `#[cfg]` on the block
+  --> tests/compile_fail/cfg_on_a_method.rs:38:5
+   |
+38 |     #[cfg(any())]
+   |     ^^^^^^^^^^^^^
