@@ -47,7 +47,7 @@ fn registry_field_offsets() {
 
 #[test]
 fn descriptor_size_and_align() {
-    // 64-bit expected: 120 bytes total, 8-byte aligned.
+    // 64-bit expected: 152 bytes total, 8-byte aligned.
     // Grew from 80 → 104 in 0.1.0 (FIDIUS-I-0018: method/trait metadata).
     // Grew from 104 → 120 in 0.5.0 (FIDIUS-A-0006: construct + destroy fn
     // pointers, 8 bytes each).
@@ -56,10 +56,11 @@ fn descriptor_size_and_align() {
     // additive tail (FIDIUS-A-0002), read through `descriptor_size`. They shipped
     // in 0.6.0, a minor release, so ABI_VERSION also moved (500 -> 600); a host reads
     // the new fields only through `descriptor_size`.
+    // Grew from 144 → 152 for `method_ids` (FIDIUS-T-0243), an additive tail too.
     let size = size_of::<PluginDescriptor>();
     let align = align_of::<PluginDescriptor>();
     assert_eq!(align, 8, "PluginDescriptor alignment");
-    assert_eq!(size, 144, "PluginDescriptor size");
+    assert_eq!(size, 152, "PluginDescriptor size");
 }
 
 #[test]
@@ -89,7 +90,9 @@ fn descriptor_field_offsets() {
     assert_eq!(offset_of!(PluginDescriptor, async_method_count), 128);
     // 4 bytes padding after u32 before the fn pointer
     assert_eq!(offset_of!(PluginDescriptor, async_drop), 136);
-    // total: 144
+    // The 0.6.1 layout ends at 144 (FIDIUS-T-0243).
+    assert_eq!(offset_of!(PluginDescriptor, method_ids), 144);
+    // total: 152
 }
 
 // ─── Layout assertions: enums ────────────────────────────────────────────────

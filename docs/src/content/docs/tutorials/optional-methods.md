@@ -50,7 +50,8 @@ cp target/debug/libcalculator_plugin.dylib old/
 ## Step 1: Add the optional method to the interface
 
 Open `calculator-interface/src/lib.rs` and add a `multiply` method annotated
-with `#[optional(since = 2)]`. Bump the interface `version` to `2` to signal
+with `#[optional(since = 2)]`. Put it at the end of the trait, so that the
+plugins that exist still work. Bump the interface `version` to `2` to signal
 the addition. Also add the necessary input/output types:
 
 ```rust
@@ -167,7 +168,7 @@ fn main() {
         .expect("failed to load BasicCalculator");
 
     let handle = PluginHandle::from_loaded(loaded);
-    let client = CalculatorClient::from_handle(handle);
+    let client = CalculatorClient::from_handle(handle).expect("the plugin has this interface");
 
     // Required method -- always present.
     let sum = client

@@ -276,7 +276,7 @@ fn main() {
 
     // Wrap in a CalculatorClient for typed, named method calls.
     let handle = PluginHandle::from_loaded(loaded);
-    let client = CalculatorClient::from_handle(handle);
+    let client = CalculatorClient::from_handle(handle).expect("the plugin has this interface");
 
     // Call add by name with strongly-typed arguments.
     let output = client

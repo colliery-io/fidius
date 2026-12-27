@@ -65,7 +65,7 @@ fn load(root: &Path, feature: Option<&str>) -> SpeakerClient {
         .unwrap()
         .load_wasm("speaker", &Speaker_WASM_DESCRIPTOR)
         .unwrap();
-    SpeakerClient::from_handle(handle)
+    SpeakerClient::from_handle(handle).unwrap()
 }
 
 fn text(s: &str) -> String {

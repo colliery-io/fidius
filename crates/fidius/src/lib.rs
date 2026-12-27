@@ -136,8 +136,8 @@ pub use fidius_core::sockets;
 
 // Also re-export key types at the crate root for convenience
 pub use fidius_core::descriptor::{
-    BufferStrategyKind, PluginDescriptor, PluginRegistry, ABI_VERSION, FIDIUS_MAGIC,
-    REGISTRY_VERSION,
+    BufferStrategyKind, InterfaceLayout, PluginDescriptor, PluginRegistry, ABI_VERSION,
+    FIDIUS_MAGIC, REGISTRY_VERSION,
 };
 pub use fidius_core::error::PluginError;
 pub use fidius_core::hash::{fnv1a, interface_hash};
