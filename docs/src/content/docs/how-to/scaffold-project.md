@@ -35,8 +35,15 @@ name = "my-api"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+# Enable host-side typed Client generation (MyTraitClient).
+# Plugin cdylibs (consumers of this crate via `my-api`
+# default features) do NOT enable this. Host applications depend on this
+# crate with `features = ["host"]` to receive the Client type.
+host = ["fidius/host"]
+
 [dependencies]
-fidius = "0.3.2"
+fidius = "0.6"
 ```
 
 The `fidius` dependency version is resolved automatically (see
@@ -81,32 +88,45 @@ version = "0.1.0"
 edition = "2021"
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-my-api = { path = "my-api" }
-fidius-core = { version = "0.1" }
+my-api = { path = "/path/to/my-api" }
+fidius = "0.6"
+
+[dev-dependencies]
+# Re-declare the interface with the `host` feature enabled so the generated
+# MyTraitClient is available in #[cfg(test)] code. The cdylib build
+# uses the non-dev dep above, so libloading stays out of the plugin.
+my-api = { path = "/path/to/my-api", features = ["host"] }
+# Fidius testing helpers (dylib_fixture, signing fixtures).
+fidius-test = "0.6"
 ```
 
-Note that `crate-type = ["cdylib"]` is set automatically -- this is required
-for Fidius plugins.
+The path of the interface crate is absolute.
+
+The `cdylib` crate type gives the library that a host loads. The `rlib` crate type
+lets the tests link the plugin.
 
 ### Generated `src/lib.rs`
 
 ```rust
-use my_api::{plugin_impl, MyTrait, PluginError};
+use my_api::{plugin_impl, MyTrait, PluginError, __fidius_MyTrait};
 
 pub struct MyMyTrait;
 
 #[plugin_impl(MyTrait)]
 impl MyTrait for MyMyTrait {
     fn process(&self, input: String) -> String {
-        todo!("implement MyTrait")
+        format!("processed: {}", input)
     }
 }
 
-fidius_core::fidius_plugin_registry!();
+fidius::fidius_plugin_registry!();
 ```
+
+The file also has a test that calls the plugin in process, through
+`MyTraitClient`.
 
 The struct name is derived as `My{TraitName}`. The `fidius_plugin_registry!()`
 call at the bottom emits the `fidius_get_registry` export that the host uses to

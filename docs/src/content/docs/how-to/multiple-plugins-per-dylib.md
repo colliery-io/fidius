@@ -31,7 +31,7 @@ In your plugin cdylib crate, implement the trait on as many structs as you
 need. Apply `#[plugin_impl(TraitName)]` to each:
 
 ```rust
-use my_interface::{plugin_impl, Greeter};
+use my_interface::{plugin_impl, Greeter, __fidius_Greeter};
 
 // --- Plugin 1 ---
 pub struct HelloGreeter;
@@ -54,7 +54,7 @@ impl Greeter for GoodbyeGreeter {
 }
 
 // Emit the combined registry (once, at the end)
-fidius_core::fidius_plugin_registry!();
+fidius::fidius_plugin_registry!();
 ```
 
 Each `#[plugin_impl]` generates:

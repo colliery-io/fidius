@@ -52,7 +52,7 @@ fidius init-plugin calc-plugin --interface calculator-interface --trait Calculat
 Implement the trait in `calc-plugin/src/lib.rs`:
 
 ```rust
-use calculator_interface::{plugin_impl, Calculator, PluginError};
+use calculator_interface::{plugin_impl, Calculator, __fidius_Calculator};
 
 pub struct MyCalculator;
 
@@ -76,7 +76,7 @@ impl Calculator for MyCalculator {
     }
 }
 
-fidius_core::fidius_plugin_registry!();
+fidius::fidius_plugin_registry!();
 ```
 
 ## 3. Add a package manifest

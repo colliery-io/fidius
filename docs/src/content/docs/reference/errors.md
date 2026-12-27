@@ -59,7 +59,7 @@ symbol 'fidius_get_registry' not found in {path}
 |---|---|
 | **Trigger** | `dlsym("fidius_get_registry")` fails. The library was opened but does not export the expected symbol. |
 | **Fields** | `path: String` -- display path of the dylib. |
-| **Resolution** | Ensure the plugin crate calls `fidius_core::fidius_plugin_registry!()` in its `lib.rs` and is compiled as a `cdylib`. |
+| **Resolution** | Ensure the plugin crate calls `fidius::fidius_plugin_registry!()` in its `lib.rs` and is compiled as a `cdylib`. |
 
 #### `InvalidMagic`
 
