@@ -178,6 +178,7 @@ static FETCHER_METHODS: [WasmMethodDesc; 1] = [WasmMethodDesc {
     name: "fetch",
     wire_raw: false,
     streaming: false,
+    optional: false,
 }];
 static FETCHER: WasmInterfaceDescriptor = WasmInterfaceDescriptor {
     interface_name: "fetcher",

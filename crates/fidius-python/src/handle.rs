@@ -31,6 +31,7 @@
 //! `fidius.PluginError` raises (round-trips `code`/`message`/`details`) and
 //! `code = <ExceptionClassName>` otherwise.
 
+use fidius_core::descriptor::{capability_bit, capability_bits};
 use fidius_core::python_descriptor::PythonInterfaceDescriptor;
 use fidius_core::PluginError;
 use pyo3::prelude::*;
@@ -45,6 +46,11 @@ pub enum PythonCallError {
     /// `method_index` was past the end of the interface descriptor's methods.
     #[error("invalid method index {index} (interface has {count} method(s))")]
     InvalidMethodIndex { index: usize, count: usize },
+
+    /// The plugin does not have this optional method. `bit` is its capability
+    /// bit in the interface.
+    #[error("optional method '{method}' is not implemented by the plugin")]
+    NotImplemented { method: &'static str, bit: u32 },
 
     /// Tried to call a typed method through the raw path, or vice versa.
     #[error(
@@ -77,15 +83,16 @@ pub struct PythonPluginHandle {
     /// closures over module globals) remain valid.
     _module: Py<PyAny>,
     /// One callable per method, in descriptor order. Index here = vtable
-    /// index used by the host's `Client::method_name(...)` call sites.
-    method_callables: Vec<Py<PyAny>>,
+    /// index used by the host's `Client::method_name(...)` call sites. `None`:
+    /// an optional method that the plugin does not have.
+    method_callables: Vec<Option<Py<PyAny>>>,
 }
 
 impl PythonPluginHandle {
     pub(crate) fn new(
         descriptor: &'static PythonInterfaceDescriptor,
         module: Py<PyAny>,
-        method_callables: Vec<Py<PyAny>>,
+        method_callables: Vec<Option<Py<PyAny>>>,
     ) -> Self {
         Self {
             descriptor,
@@ -100,6 +107,18 @@ impl PythonPluginHandle {
 
     pub fn method_count(&self) -> usize {
         self.descriptor.methods.len()
+    }
+
+    /// The capability bits of the plugin: which optional methods it has, in
+    /// the bit order of a native plugin (FIDIUS-T-0227).
+    pub fn capabilities(&self) -> u64 {
+        capability_bits(
+            self.descriptor
+                .methods
+                .iter()
+                .zip(&self.method_callables)
+                .map(|(m, callable)| (m.optional, callable.is_some())),
+        )
     }
 
     /// Typed dispatch.
@@ -340,9 +359,13 @@ impl PythonPluginHandle {
                 attempted: attempting_raw,
             });
         }
-        Ok(MethodLookup {
-            callable: &self.method_callables[index],
-        })
+        let Some(callable) = &self.method_callables[index] else {
+            return Err(PythonCallError::NotImplemented {
+                method: desc.name,
+                bit: capability_bit(self.descriptor.methods.iter().map(|m| m.optional), index),
+            });
+        };
+        Ok(MethodLookup { callable })
     }
 }
 

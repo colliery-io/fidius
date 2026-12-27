@@ -36,6 +36,7 @@ use crate::executor::name_lookup::ip_name_lookup;
 #[cfg(feature = "wasi-p3")]
 mod p3;
 mod tls;
+use fidius_core::descriptor::{capability_bit, capability_bits};
 use fidius_core::Value;
 pub use tls::{TlsRoots, TlsRootsError};
 use wasmtime::component::{Component, InstancePre, Linker, Val};
@@ -1093,6 +1094,9 @@ pub struct WasmComponentExecutor {
     /// streaming calls on such a component.
     #[cfg_attr(not(feature = "streaming"), allow(dead_code))]
     wasi_p3: bool,
+    /// The optional methods that the component does not export: the method
+    /// index and its capability bit. See [`Self::resolve_optional_methods`].
+    absent_optional: Vec<(usize, u32)>,
 }
 
 /// A configured instance's persistent store + instance (FIDIUS-A-0006 / CI.3).
@@ -1433,6 +1437,7 @@ impl WasmComponentExecutor {
             host_tables,
             resolver: default_resolver(),
             wasi_p3,
+            absent_optional: Vec::new(),
         })
     }
 
@@ -1853,6 +1858,28 @@ impl WasmComponentExecutor {
         Ok((store, instance))
     }
 
+    /// Find which optional methods the component exports (FIDIUS-T-0227), and
+    /// set the capability bits of [`PluginExecutor::info`]. `optional` says for
+    /// each method, in order, if the interface has it as optional. A call of
+    /// one that is absent gives [`CallError::NotImplemented`]. This reads the
+    /// component and runs no guest code.
+    pub(crate) fn resolve_optional_methods(&mut self, optional: impl Iterator<Item = bool>) {
+        let optional: Vec<bool> = optional.collect();
+        let component = self.instance_pre.component();
+        let iface = component.get_export_index(None, &self.interface);
+        let present: Vec<bool> = self
+            .methods
+            .iter()
+            .map(|m| iface.is_some_and(|i| component.get_export_index(Some(&i), &m.name).is_some()))
+            .collect();
+        self.info.capabilities =
+            capability_bits(optional.iter().copied().zip(present.iter().copied()));
+        self.absent_optional = (0..optional.len())
+            .filter(|&i| optional[i] && !present[i])
+            .map(|i| (i, capability_bit(optional.iter().copied(), i)))
+            .collect();
+    }
+
     /// Resolve an exported function within the plugin's interface by name.
     fn func(
         &self,
@@ -1891,6 +1918,9 @@ impl WasmComponentExecutor {
                 index,
                 count: self.methods.len() as u32,
             })?;
+        if let Some((_, bit)) = self.absent_optional.iter().find(|(i, _)| *i == index) {
+            return Err(CallError::NotImplemented { bit: *bit });
+        }
         if m.wire_raw != want_raw {
             return Err(CallError::WireModeMismatch {
                 method: m.name.clone(),

@@ -183,3 +183,22 @@ impl Ticker for TickerImpl {
 }
 
 fidius::fidius_plugin_registry!();
+
+// Interface with optional methods, for Python and WASM plugins
+// (FIDIUS-T-0227). No native plugin implements it here. The optional methods
+// are not next to each other, so a method index is never its capability bit.
+// `tests/wasm-fixtures/macro-optional` has the same trait.
+#[plugin_interface(version = 2, buffer = PluginAllocated)]
+pub trait Speaker: Send + Sync {
+    fn say(&self, text: String) -> String;
+
+    /// Method 1, capability bit 0.
+    #[optional(since = 2)]
+    fn whisper(&self, text: String) -> String;
+
+    fn name(&self) -> String;
+
+    /// Method 3, capability bit 1.
+    #[optional(since = 2)]
+    fn repeat(&self, text: String, times: u32) -> String;
+}
