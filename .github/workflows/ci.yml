@@ -137,6 +137,10 @@ jobs:
       # the contract test on native and WASM (FIDIUS-T-0215).
       - name: Run wasm-backend tests with wasi-p3
         run: cargo test -p fidius-host --features wasm,wasi-p3,async
+      # `--precompile` with a signed package (FIDIUS-T-0223). The test job runs
+      # these tests without the `wasm` feature.
+      - name: Run CLI pack tests with wasm
+        run: cargo test -p fidius-cli --features wasm --test sign_and_pack
       # A short soak run with the WASM plugins too (FIDIUS-T-0218), the WASI
       # 0.3 contract included (FIDIUS-T-0215). The test job above runs it with
       # native plugins only.
