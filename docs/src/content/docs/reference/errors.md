@@ -107,7 +107,7 @@ interface hash mismatch: got {got:#x}, expected {expected:#x}
 
 | | |
 |---|---|
-| **Trigger** | The plugin's `interface_hash` does not match the hash of the interface that the host uses. `{Trait}Client::from_handle()`, `PluginHandle::check_interface()` and the Python and WASM loads compare it. `PluginHost::load()` compares it when `PluginHostBuilder::interface_hash()` is set. The plugin was compiled against a different version of the interface trait (method signatures changed). |
+| **Trigger** | The plugin's `interface_hash` does not match the hash of the interface that the host uses. `{Trait}Client::from_handle()`, `PluginHandle::check_interface()` and `load_wasm()` compare it. `load_python()` compares it too, and gives `PythonLoad`. `PluginHost::load()` compares it when `PluginHostBuilder::interface_hash()` is set. The plugin was compiled against a different version of the interface trait (method signatures changed). |
 | **Fields** | `got: u64`, `expected: u64` (displayed as hex). |
 | **Resolution** | Rebuild the plugin against the current version of the interface crate. Only changes to required method signatures affect the hash. |
 

@@ -216,7 +216,7 @@ realize were breaking. For example:
 
 - Changing `fn process(&self, data: Vec<u8>)` to
   `fn process(&self, data: &[u8])` changes the signature string, which changes
-  the hash, which causes load-time rejection. The author might not have
+  the hash, so the host refuses the plugin. The author might not have
   thought of this as an ABI break, but it is.
 - Renaming a parameter (`data` to `input`) does **not** change the hash because
   parameter names are not included in the signature string -- only types are.
@@ -227,8 +227,7 @@ realize were breaking. For example:
    where N is the current version. This is non-breaking; no version bump needed.
 2. When you must add a required method or change an existing one, bump the
    version number and communicate the break to plugin authors.
-3. The hash will automatically reject plugins compiled against the old
-   interface. No manual hash management is needed.
+3. The typed client then refuses plugins compiled against the old interface. No manual hash management is needed.
 
 ## Load-Time Validation Sequence
 

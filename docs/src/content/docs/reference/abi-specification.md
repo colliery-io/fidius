@@ -56,7 +56,7 @@ Each `PluginRegistry` is constructed once per dylib by `build_registry()` and ca
 
 ## PluginDescriptor Layout
 
-`#[repr(C)]`, 144 bytes, 8-byte aligned (on 64-bit platforms).
+`#[repr(C)]`, 152 bytes, 8-byte aligned (on 64-bit platforms).
 
 | Offset | Size | Field | Type | Description |
 |--------|------|-------|------|-------------|

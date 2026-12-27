@@ -35,11 +35,14 @@ let sum = client.add_direct(&3, &7)?;
 ```
 
 This is `examples/10_load_a_library`. Without the typed client, call a method by
-its index on the handle. The interface crate has a constant for each index:
+its index on the handle. The interface crate has a constant for each index. Check
+the interface first, as the typed client does. Without the check, a call can run
+another method:
 
 ```rust
-use test_plugin_smoke::__fidius_Calculator::METHOD_ADD_DIRECT;
+use test_plugin_smoke::__fidius_Calculator::{Calculator_LAYOUT, METHOD_ADD_DIRECT};
 
+handle.check_interface(&Calculator_LAYOUT)?;
 let sum: i64 = handle.call_method(METHOD_ADD_DIRECT, &(3i64, 7i64))?;
 ```
 
