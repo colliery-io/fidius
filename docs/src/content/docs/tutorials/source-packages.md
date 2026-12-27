@@ -216,19 +216,19 @@ In the host application, use `PluginHost` to load the compiled dylib:
 
 ```rust
 use fidius_host::host::PluginHost;
-use fidius_host::types::LoadPolicy;
 
 let host = PluginHost::builder()
     .search_path("./calc-plugin/target/release/")
-    .load_policy(LoadPolicy::Strict)
     .build()?;
 
 let plugin = host.load("MyCalculator")?;
 ```
 
-With `LoadPolicy::Strict` (the default), signature and validation failures are
-hard errors. Use `LoadPolicy::Lenient` during development to downgrade signature
-failures to warnings.
+The host does not check signatures by default. To refuse a dylib that has no
+valid signature, sign it with `fidius sign`, and add `.require_signature(true)`
+and `.trusted_keys(&[key])` to the builder. The `package.sig` of step 7 covers
+the source of the package, not the dylib that you built from it. See
+[Signing and Verifying Plugins](../signing-plugins/).
 
 ## What you learned
 
@@ -240,7 +240,7 @@ failures to warnings.
 - `fidius package pack` creates a distributable `.fid` archive (warns if unsigned)
 - `fidius package unpack` extracts an archive for building
 - Interface authors can set a custom archive extension via `--extension`
-- `LoadPolicy::Strict` vs `LoadPolicy::Lenient` controls enforcement at load time
+- `require_signature(true)` makes the host refuse a dylib with no valid signature
 
 ## Next steps
 

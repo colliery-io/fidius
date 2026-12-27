@@ -4,6 +4,14 @@
 
 ## Unreleased
 
+### Removed
+
+- `LoadPolicy` and `PluginHostBuilder::load_policy` (FIDIUS-T-0225). The host
+  never read the setting, so `Strict` and `Lenient` did the same, and the docs
+  were wrong: only `require_signature` decides if the host accepts an unsigned
+  plugin. Delete the call. To refuse unsigned plugins, use
+  `require_signature(true)` with `trusted_keys`.
+
 ### Added
 
 - `fidius_core::package::prepare_package`, the step that adds the Python
