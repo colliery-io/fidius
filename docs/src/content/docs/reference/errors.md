@@ -29,6 +29,7 @@ pub enum LoadError {
     SignatureInvalid { path: String },
     SignatureRequired { path: String },
     PluginNotFound { name: String },
+    PluginNotVerified { name: String, skipped: Vec<LoadError> },
     LibLoading(libloading::Error),
     Io(std::io::Error),
 }
@@ -140,7 +141,7 @@ signature verification failed for {path}
 
 | | |
 |---|---|
-| **Trigger** | The `.sig` file exists but the Ed25519 signature does not verify against any trusted key. The dylib may have been tampered with, or was signed with an untrusted key. |
+| **Trigger** | The signature exists but the Ed25519 signature does not verify against any trusted key. The dylib may have been tampered with, or was signed with an untrusted key. |
 | **Fields** | `path: String`. |
 | **Resolution** | Re-sign the plugin with a trusted key, or add the signing key to the host's trusted keys. |
 
@@ -152,7 +153,7 @@ signature required but no .sig file found for {path}
 
 | | |
 |---|---|
-| **Trigger** | `require_signature` is `true` on the host, but no `.sig` file was found adjacent to the dylib. |
+| **Trigger** | `require_signature` is `true` on the host, but the plugin has no signature. For a native plugin, `PluginHost::load` gives this in the `skipped` list of `PluginNotVerified`. |
 | **Fields** | `path: String`. |
 | **Resolution** | Sign the plugin with `fidius sign --key <secret_key> <dylib>`. |
 
@@ -167,6 +168,18 @@ plugin '{name}' not found
 | **Trigger** | `PluginHost::load(name)` searched all configured paths and found no plugin with the given name. |
 | **Fields** | `name: String`. |
 | **Resolution** | Verify the plugin name matches the impl type name used with `#[plugin_impl]`. Check that the dylib is in one of the configured search paths. |
+
+#### `PluginNotVerified`
+
+```
+plugin '{name}' not found in a verified library; skipped: {reasons}
+```
+
+| | |
+|---|---|
+| **Trigger** | `require_signature` is `true`, no library with a valid signature has the plugin, and the search skipped at least one library whose signature did not verify. The host does not open such a library, so it cannot know if the plugin is in it. |
+| **Fields** | `name: String`, `skipped: Vec<LoadError>` -- a `SignatureRequired` or `SignatureInvalid` for each skipped library, or an `Io` when a file could not be read. Each one has the path in its text. |
+| **Resolution** | Find the library of the plugin in the list, and sign it with a trusted key. If it is not in the list, check the plugin name. |
 
 #### `LibLoading`
 

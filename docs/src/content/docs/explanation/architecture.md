@@ -286,8 +286,8 @@ When loading plugins, `PluginHost` accepts a `LoadPolicy`:
 - **`Strict`** (default) — any validation failure is a hard error.
 - **`Lenient`** — reserved for future non-security validation (e.g., hash
   mismatches as warnings). Signature enforcement is **always strict**: when
-  `require_signature(true)` is set, every dylib must have a valid `.sig`
-  file, regardless of policy. The knob cannot be used to bypass signing.
+  `require_signature(true)` is set, the host opens only a dylib with a valid
+  `.sig` file, regardless of policy. The knob cannot be used to bypass signing.
 
 The policy is set via `PluginHostBuilder::load_policy(LoadPolicy::Strict)`.
 

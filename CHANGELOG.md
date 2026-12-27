@@ -30,6 +30,10 @@
   itself, and the signature of a signed package did not verify.
 - A failed `pip install` during a pack leaves no partial `vendor/`. The next
   pack took it as complete before.
+- With `require_signature(true)`, `PluginHost::load` failed for a signed plugin
+  when it met an unsigned library, or one signed with another key, before it
+  found the plugin (FIDIUS-T-0224). It now skips such a library, without
+  opening it, and goes on.
 
 ### Compatibility
 
@@ -44,6 +48,12 @@ The native ABI and the interface hashes do not change. Rust API changes:
 - New variants `PackageError::SignedPackageWouldChange` and
   `PackageError::OutputInsidePackage`. A `match` that lists every variant does
   not compile.
+- New variant `LoadError::PluginNotVerified`: no verified library has the
+  plugin, and at least one library was skipped. `PluginHost::load` gives it
+  where it gave `SignatureRequired` or `SignatureInvalid` for a native plugin.
+  Those are now in its `skipped` list, and so is an I/O error of a check of a
+  signature, which stopped the load before. `load_wasm` and `load_python` do not
+  change. A `match` that lists every variant does not compile.
 
 ## 0.6.1 — extra CA roots for wasi:http (FIDIUS-T-0221)
 

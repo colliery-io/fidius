@@ -334,6 +334,8 @@ The host calls `async_drop` exactly once for each call handle: after the complet
 
 ## Load Sequence
 
+With `require_signature`, the host verifies the `.sig` file against its trusted Ed25519 public keys before the first step. It does not open a dylib that does not verify.
+
 The host loads a plugin dylib through the following sequence:
 
 1. **Architecture check** -- Read binary header to verify format (ELF, Mach-O, PE) and architecture (x86_64, aarch64) match the host platform.
@@ -347,8 +349,7 @@ The host loads a plugin dylib through the following sequence:
    - **Copy strings** -- Read `interface_name` and `plugin_name` as `CStr`, convert to owned `String`.
    - **Copy metadata** -- Build `PluginInfo` from descriptor fields.
 8. **Interface validation** (optional) -- If the host has expected values for `interface_hash` or `buffer_strategy`, compare each against the plugin's values.
-9. **Signature verification** (optional) -- If `require_signature` is set, verify the `.sig` file against trusted Ed25519 public keys.
-10. **Async worker count** (optional) -- If the host set `async_workers(n)`, call the plugin's `fidius_set_async_workers(n)` export. A plugin without the export is skipped.
+9. **Async worker count** (optional) -- If the host set `async_workers(n)`, call the plugin's `fidius_set_async_workers(n)` export. A plugin without the export is skipped.
 
 ---
 
