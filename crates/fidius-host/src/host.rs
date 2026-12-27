@@ -289,10 +289,15 @@ impl PluginHost {
     ///
     /// Searches all configured paths for a dylib containing a plugin
     /// with the given name. Returns the loaded plugin ready for calling.
+    ///
+    /// With `require_signature`, a library whose signature does not verify is
+    /// skipped and never opened. If no other library has the plugin, the error
+    /// is [`LoadError::PluginNotVerified`], with the reason for each one.
     pub fn load(&self, name: &str) -> Result<LoadedPlugin, LoadError> {
         #[cfg(feature = "tracing")]
         tracing::info!(plugin_name = name, "loading plugin");
 
+        let mut skipped = Vec::new();
         for search_path in &self.search_paths {
             if !search_path.is_dir() {
                 continue;
@@ -307,9 +312,21 @@ impl PluginHost {
                     continue;
                 }
 
-                // Verify signature if required — always enforced regardless of LoadPolicy
+                // Verify signature if required — always enforced regardless of
+                // LoadPolicy, and before the library is opened. The plugin can be
+                // in another library, so the search goes on (FIDIUS-T-0224).
                 if self.require_signature {
-                    signing::verify_signature(&path, &self.trusted_keys)?;
+                    if let Err(e) = signing::verify_signature(&path, &self.trusted_keys) {
+                        skipped.push(match e {
+                            // The other reasons have the path already.
+                            LoadError::Io(io) => LoadError::Io(std::io::Error::new(
+                                io.kind(),
+                                format!("{}: {io}", path.display()),
+                            )),
+                            e => e,
+                        });
+                        continue;
+                    }
                 }
 
                 match loader::load_library(&path) {
@@ -333,6 +350,12 @@ impl PluginHost {
             }
         }
 
+        if !skipped.is_empty() {
+            return Err(LoadError::PluginNotVerified {
+                name: name.to_string(),
+                skipped,
+            });
+        }
         Err(LoadError::PluginNotFound {
             name: name.to_string(),
         })

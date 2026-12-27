@@ -58,6 +58,16 @@ pub enum LoadError {
     #[error("plugin '{name}' not found")]
     PluginNotFound { name: String },
 
+    /// No verified library has the plugin, and the search skipped libraries
+    /// whose signature did not verify (FIDIUS-T-0224). One of them can have it:
+    /// the host does not open them, so it cannot know.
+    #[error("plugin '{name}' not found in a verified library; skipped: {}", join_errors(.skipped))]
+    PluginNotVerified {
+        name: String,
+        /// Why each library was skipped. Each one names its path.
+        skipped: Vec<LoadError>,
+    },
+
     #[error("libloading error: {0}")]
     LibLoading(#[from] libloading::Error),
 
@@ -119,6 +129,11 @@ pub enum LoadError {
         code: i32,
         message: String,
     },
+}
+
+fn join_errors(errors: &[LoadError]) -> String {
+    let texts: Vec<String> = errors.iter().map(ToString::to_string).collect();
+    texts.join("; ")
 }
 
 /// Errors that can occur when calling a plugin method.
