@@ -23,6 +23,9 @@
   (FIDIUS-T-0228). It does not verify signatures: the caller does. Also new:
   `PluginInterface`, `HostFunctions` and the generated
   `<Trait>Binding::functions`.
+- The trait `TypedClient` (FIDIUS-T-0229). `#[plugin_interface]` implements it
+  for each generated client. It gives the interface of the client, and makes
+  the client from a `PluginHandle`.
 - `fidius_python::load_python_plugin_exact`.
 - `fidius_core::package::prepare_package`, the step that adds the Python
   dependencies, to call before a sign. Also `is_signed` and `PackChange`.

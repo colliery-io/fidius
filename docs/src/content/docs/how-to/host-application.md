@@ -83,20 +83,20 @@ not use the search paths. Use it when your code already chose and verified the
 file.
 
 ```rust
-use fidius::{LoadOptions, PluginInterface};
-use my_interface::__fidius_MyPlugin as api;
+use fidius::{LoadOptions, TypedClient};
+use my_interface::MyPluginClient;
 
-let interface = PluginInterface::new(
-    &api::MyPlugin_PYTHON_DESCRIPTOR,
-    &api::MyPlugin_WASM_DESCRIPTOR,
-);
 let handle = host.load_path(
     &path,              // a library file, or the folder of a Python or WASM package
     Some("MyImpl"),     // None: the library must have exactly one plugin
-    &interface,
+    &MyPluginClient::interface(),
     LoadOptions::new().config(&cfg),
 )?;
+let plugin = MyPluginClient::from_handle(handle);
 ```
+
+The macro implements `TypedClient` for each generated client. So one generic
+function can load a plugin of any interface.
 
 **Verify the file first.** `load_path` does not check a signature, also when the
 host has `require_signature(true)`. Use the functions of `fidius::signing`, and
