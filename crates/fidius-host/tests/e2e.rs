@@ -52,6 +52,20 @@ fn cleanup_sig() {
     let _ = std::fs::remove_file(sig_path);
 }
 
+/// The load found no verified library with the plugin, and skipped the one
+/// library of the folder for the reason that `reason` matches.
+fn skipped_for(
+    result: &Result<fidius_host::LoadedPlugin, LoadError>,
+    reason: impl Fn(&LoadError) -> bool,
+) -> bool {
+    match result {
+        Err(LoadError::PluginNotVerified { skipped, .. }) => {
+            skipped.len() == 1 && reason(&skipped[0])
+        }
+        _ => false,
+    }
+}
+
 #[test]
 #[serial_test::serial]
 fn signed_plugin_loads_with_correct_key() {
@@ -87,7 +101,7 @@ fn signed_plugin_fails_with_wrong_key() {
 
     let result = host.load("BasicCalculator");
     assert!(
-        matches!(result, Err(LoadError::SignatureInvalid { .. })),
+        skipped_for(&result, |e| matches!(e, LoadError::SignatureInvalid { .. })),
         "expected SignatureInvalid, got {:?}",
         result
     );
@@ -111,7 +125,10 @@ fn unsigned_plugin_fails_when_signature_required() {
 
     let result = host.load("BasicCalculator");
     assert!(
-        matches!(result, Err(LoadError::SignatureRequired { .. })),
+        skipped_for(&result, |e| matches!(
+            e,
+            LoadError::SignatureRequired { .. }
+        )),
         "expected SignatureRequired, got {:?}",
         result
     );
@@ -144,54 +161,4 @@ fn unsigned_plugin_loads_without_signature_requirement() {
         .call_method(0, &(AddInput { a: 100, b: 200 },))
         .unwrap();
     assert_eq!(output, AddOutput { result: 300 });
-}
-
-#[test]
-#[serial_test::serial]
-fn lenient_policy_still_enforces_signatures() {
-    // Lenient policy no longer bypasses signature enforcement.
-    // require_signature(true) always enforces, regardless of policy.
-    cleanup_sig();
-
-    let (_, pk) = fixture_keypair_with_seed(14);
-
-    let host = PluginHost::builder()
-        .search_path(plugin_dir())
-        .require_signature(true)
-        .trusted_keys(&[pk])
-        .load_policy(fidius_host::LoadPolicy::Lenient)
-        .build()
-        .unwrap();
-
-    let result = host.load("BasicCalculator");
-    assert!(
-        matches!(result, Err(LoadError::SignatureRequired { .. })),
-        "Lenient should still enforce signatures: got {:?}",
-        result
-    );
-}
-
-#[test]
-#[serial_test::serial]
-fn lenient_policy_still_rejects_wrong_key() {
-    let (sk, _) = fixture_keypair_with_seed(15);
-    let (_, wrong_pk) = fixture_keypair_with_seed(16);
-    sign_dylib(&dylib_path(), &sk).expect("sign");
-
-    let host = PluginHost::builder()
-        .search_path(plugin_dir())
-        .require_signature(true)
-        .trusted_keys(&[wrong_pk])
-        .load_policy(fidius_host::LoadPolicy::Lenient)
-        .build()
-        .unwrap();
-
-    let result = host.load("BasicCalculator");
-    assert!(
-        matches!(result, Err(LoadError::SignatureInvalid { .. })),
-        "Lenient should still reject wrong key: got {:?}",
-        result
-    );
-
-    cleanup_sig();
 }

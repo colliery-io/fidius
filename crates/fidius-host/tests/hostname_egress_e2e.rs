@@ -734,6 +734,7 @@ fn builder_path_hostname_dial_authorized_by_name() {
         name: "connect-and-echo",
         wire_raw: false,
         streaming: false,
+        optional: false,
     }];
     static TCP_ECHO: WasmInterfaceDescriptor = WasmInterfaceDescriptor {
         interface_name: "tcp-echo",

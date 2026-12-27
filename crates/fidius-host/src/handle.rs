@@ -496,7 +496,7 @@ impl PluginHandle {
     }
 
     /// Check if an optional method is supported (capability bit set).
-    /// Returns `false` for `bit >= 64` and for backends without capabilities.
+    /// Returns `false` for `bit >= 64`.
     pub fn has_capability(&self, bit: u32) -> bool {
         if bit >= 64 {
             return false;

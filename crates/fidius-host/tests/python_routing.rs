@@ -27,6 +27,7 @@ const HASH: u64 = 0xCAFEBABE_DEADBEEF;
 const METHODS: [PythonMethodDesc; 1] = [PythonMethodDesc {
     name: "shout",
     wire_raw: false,
+    optional: false,
 }];
 
 fn fresh_descriptor() -> (&'static PythonInterfaceDescriptor, String) {

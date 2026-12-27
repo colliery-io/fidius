@@ -35,10 +35,9 @@ pub enum PluginRuntimeKind {
 
 /// Owned metadata for a discovered or loaded plugin.
 ///
-/// All data copied from FFI descriptor — no raw pointers. `capabilities` and
-/// `buffer_strategy` are cdylib-specific concepts; for python plugins they
-/// take their default values (0 / `PluginAllocated`) and have no runtime
-/// meaning.
+/// All data copied from FFI descriptor — no raw pointers. `buffer_strategy` is
+/// a cdylib-specific concept; Python and WASM plugins have the default value
+/// (`PluginAllocated`), with no runtime meaning.
 #[derive(Debug, Clone)]
 pub struct PluginInfo {
     /// Human-readable plugin name (e.g., "BlurFilter").
@@ -49,7 +48,9 @@ pub struct PluginInfo {
     pub interface_hash: u64,
     /// User-specified interface version.
     pub interface_version: u32,
-    /// Capability bitfield (optional method support). Cdylib only.
+    /// Capability bitfield: which optional methods the plugin has. Known after
+    /// a load on each runtime. `PluginHost::discover` does not load Python and
+    /// WASM packages, so it gives 0 for them.
     pub capabilities: u64,
     /// Buffer management strategy. Cdylib only.
     pub buffer_strategy: BufferStrategyKind,
@@ -73,14 +74,4 @@ impl PluginInfo {
     pub fn is_wasm(&self) -> bool {
         matches!(self.runtime, PluginRuntimeKind::Wasm)
     }
-}
-
-/// Controls how strictly the host validates plugins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum LoadPolicy {
-    /// Reject any validation failure, require signatures if configured.
-    #[default]
-    Strict,
-    /// Warn on unsigned plugins but allow loading.
-    Lenient,
 }

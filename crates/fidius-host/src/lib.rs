@@ -37,7 +37,7 @@ pub use host_import::HostImportInfo;
 pub use loader::{LoadedLibrary, LoadedPlugin, PluginLibrary};
 #[cfg(feature = "streaming")]
 pub use stream::{ChunkStream, StreamExecutor};
-pub use types::{LoadPolicy, PluginInfo, PluginRuntimeKind};
+pub use types::{PluginInfo, PluginRuntimeKind};
 // The WASM egress contract (FIDIUS-I-0027): an embedder names these to implement an
 // `EgressPolicy` for `PluginHost::builder().egress(..)`. Lifted to the crate root so
 // downstreams (incl. the `fidius` facade) can name them without the internal module path.

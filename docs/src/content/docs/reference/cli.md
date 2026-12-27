@@ -493,13 +493,17 @@ contains all source files, excluding `target/` and `.git/` directories.
 Includes `package.sig` if present.
 
 ```
-fidius package pack <DIR> [--output <PATH>]
+fidius package pack <DIR> [--output <PATH>] [--precompile]
 ```
 
 | Argument / Flag | Type | Required | Description |
 |-----------------|------|----------|-------------|
 | `DIR` | positional | yes | Path to the package directory. |
 | `--output` | path | no | Output file path. Default: `{name}-{version}.{ext}` in the current directory, where `ext` is the manifest's `extension` field (default `"fid"`). |
+| `--precompile` | flag | no | WASM packages only: compile the component to a `.cwasm` and record it in the manifest. Needs a CLI built with `--features wasm`. |
+
+For a Python package with a requirements file and no `vendor/` directory, `pack`
+installs the dependencies into `vendor/` first.
 
 **Output on success:**
 
@@ -514,7 +518,12 @@ is printed to stderr:
 warning: package is unsigned (no package.sig found)
 ```
 
-**Errors:** Fails if `package.toml` does not exist in the directory.
+**Errors:** Fails if `package.toml` does not exist in the directory. Also fails
+if `package.sig` exists and the pack must change the package, for its Python
+dependencies or for `--precompile`: the signature would no longer verify.
+Delete `package.sig` and pack once, then sign the package and pack again. An
+output inside `<DIR>` fails too, so give `--output` when you pack from the
+package directory. The pack does not check the signature itself: use `package verify`.
 
 ---
 
