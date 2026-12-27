@@ -17,7 +17,8 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use fidius_core::package::PackageManifest;
+use fidius_core::package::{PackageManifest, PackageRuntime};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::{CatalogError, Digest, Name};
@@ -116,6 +117,17 @@ impl Entry {
         })
     }
 
+    /// The runtime of the plugin. An unknown one gives `Rust`, but
+    /// [`Self::check`] refuses it.
+    pub fn runtime(&self) -> PackageRuntime {
+        self.manifest.package.runtime()
+    }
+
+    /// The `[metadata]` of the package, as the type of the host.
+    pub fn metadata<M: DeserializeOwned>(&self) -> Result<M, serde_json::Error> {
+        M::deserialize(&self.manifest.metadata)
+    }
+
     /// The build for a platform and an ABI version.
     pub fn build(&self, platform: &str, abi_version: u32) -> Option<&Build> {
         self.builds
@@ -153,9 +165,9 @@ impl Entry {
             .collect()
     }
 
-    /// Check an entry before the index stores it: the name and the version are
-    /// those of the manifest, and no two builds are for one platform and ABI
-    /// version. For a backend.
+    /// Check an entry before the index stores it: the manifest is valid and has
+    /// the name and the version of the entry, and no two builds are for one
+    /// platform and ABI version. For a backend.
     pub fn check(&self) -> Result<(), CatalogError> {
         self.problem().map_or(Ok(()), |reason| {
             Err(CatalogError::InvalidEntry {
@@ -185,6 +197,12 @@ impl Entry {
                 "its manifest is of {}@{}",
                 header.name, header.version
             ));
+        }
+        if let Err(e) = header
+            .runtime_strict()
+            .and(self.manifest.validate_runtime())
+        {
+            return Some(e.to_string());
         }
         let mut builds = BTreeSet::new();
         self.builds

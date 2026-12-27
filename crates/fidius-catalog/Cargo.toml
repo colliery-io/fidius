@@ -26,5 +26,5 @@ tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
 fidius-catalog = { path = ".", features = ["testing"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 toml = { workspace = true }

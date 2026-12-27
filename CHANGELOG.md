@@ -30,6 +30,9 @@
   (FIDIUS-T-0230): names, entries, the storage traits `CatalogIndex` and
   `BlobStore`, a backend in local folders, and a test suite for a backend that
   a host writes (feature `testing`).
+- `fidius_catalog::Catalog` lists the plugins of a namespace, changes the active
+  version, removes a version, and prunes unused bytes from the store and from
+  the local cache (FIDIUS-T-0234).
 - `fidius_python::load_python_plugin_exact`.
 - `fidius_core::package::prepare_package`, the step that adds the Python
   dependencies, to call before a sign. Also `is_signed` and `PackChange`.

@@ -19,124 +19,23 @@
 //! or processes wait for each other. A read does not wait.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File};
-use std::io::{self, ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use bytes::Bytes;
 
+use crate::files::{
+    age, blocking, delete_file, failed, lock, make_dir, persist, read_dir, write_temporary,
+    TEMPORARY,
+};
 use crate::record::{decode_name, encode_name, PackageRecord};
 use crate::{
     BlobRef, BlobStore, Build, CatalogError, CatalogIndex, Digest, Entry, Listed, Name, PackageId,
     Published,
 };
-
-/// The names of the backend never start with a dot, so these cannot clash.
-const LOCK: &str = ".lock";
-const TEMPORARY: &str = ".tmp-";
-
-/// Run blocking file work off the async threads.
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, CatalogError> + Send + 'static,
-) -> Result<T, CatalogError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|e| CatalogError::storage("run file work", e))?
-}
-
-fn failed(action: &str, path: &Path) -> impl FnOnce(io::Error) -> CatalogError {
-    let action = format!("{action} {}", path.display());
-    move |e| CatalogError::storage(action, e)
-}
-
-/// Put the names in a folder on the disk. Without it, a power loss can undo a
-/// rename or a new folder.
-fn sync_dir(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    File::open(dir)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = dir;
-    Ok(())
-}
-
-/// Make a folder and its parents, on the disk.
-fn make_dir(dir: &Path) -> Result<(), CatalogError> {
-    if dir.is_dir() {
-        return Ok(());
-    }
-    let parent = match dir.parent() {
-        Some(parent) if parent != Path::new("") => parent,
-        _ => Path::new("."),
-    };
-    make_dir(parent)?;
-    match fs::create_dir(dir) {
-        Err(e) if e.kind() != ErrorKind::AlreadyExists => Err(e),
-        _ => sync_dir(parent),
-    }
-    .map_err(failed("make the folder", dir))
-}
-
-/// Lock `dir` until the file drops. Makes the folder.
-fn lock(dir: &Path) -> Result<File, CatalogError> {
-    make_dir(dir)?;
-    let path = dir.join(LOCK);
-    let file = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(failed("open", &path))?;
-    file.lock().map_err(failed("lock", &path))?;
-    Ok(file)
-}
-
-/// Write `bytes` to a temporary file in `dir`, on the disk.
-fn write_temporary(dir: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, CatalogError> {
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(TEMPORARY);
-    // Like a normal new file: a host with a different user can read the store
-    // when the umask allows it.
-    #[cfg(unix)]
-    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-    let write = || {
-        let mut file = builder.tempfile_in(dir)?;
-        file.write_all(bytes)?;
-        file.as_file().sync_all()?;
-        Ok(file)
-    };
-    write().map_err(failed("write a file in", dir))
-}
-
-/// Give a temporary file its name, in one step.
-fn persist(file: tempfile::NamedTempFile, path: &Path) -> Result<(), CatalogError> {
-    file.persist(path)
-        .map_err(|e| failed("write", path)(e.error))?;
-    path.parent()
-        .map_or(Ok(()), sync_dir)
-        .map_err(failed("write", path))
-}
-
-/// The files or folders in `dir`, by name. Empty when it does not exist. Leaves
-/// out the files that start with a dot.
-fn read_dir(dir: &Path) -> Result<Vec<(String, PathBuf)>, CatalogError> {
-    let list = match fs::read_dir(dir) {
-        Ok(list) => list,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(failed("read", dir)(e)),
-    };
-    let mut found = Vec::new();
-    for item in list {
-        let item = item.map_err(failed("read", dir))?;
-        let name = item.file_name().to_string_lossy().into_owned();
-        if !name.starts_with('.') {
-            found.push((name, item.path()));
-        }
-    }
-    found.sort();
-    Ok(found)
-}
 
 /// One file of the index.
 struct StoredPackage {
@@ -314,6 +213,14 @@ impl CatalogIndex for FileIndex {
     async fn blobs_in_use(&self) -> Result<BTreeSet<Digest>, CatalogError> {
         let index = self.clone();
         blocking(move || {
+            // With no folder, each blob would look unused: a wrong path or a
+            // volume that is not mounted must not empty the store.
+            if !index.dir.is_dir() {
+                let missing = std::io::Error::from(ErrorKind::NotFound);
+                return Err(failed("read", &index.dir)(missing));
+            }
+            // A scan of a folder can miss a file that a write replaces.
+            let _lock = lock(&index.dir)?;
             let mut blobs = BTreeSet::new();
             for (dir, path) in read_dir(&index.dir)? {
                 let broken = |name, reason| CatalogError::BrokenEntry {
@@ -351,15 +258,6 @@ impl FileBlobStore {
     fn path(&self, digest: &Digest) -> PathBuf {
         let hex = digest.to_hex();
         self.dir.join(&hex[..2]).join(hex)
-    }
-}
-
-/// Gives whether the file was there.
-fn delete_file(path: &Path) -> Result<bool, CatalogError> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(failed("delete", path)(e)),
     }
 }
 
@@ -412,17 +310,27 @@ impl BlobStore for FileBlobStore {
             // The lock keeps a put from giving the file a new time between the
             // check and the delete.
             let _lock = lock(&store.dir)?;
-            let modified = match fs::metadata(&path).and_then(|m| m.modified()) {
-                Ok(modified) => modified,
-                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-                Err(e) => return Err(failed("read", &path)(e)),
-            };
-            // A time in the future is not old.
-            let age = modified.elapsed().unwrap_or_default();
-            if age < min_age {
+            if age(&path)?.is_none_or(|age| age < min_age) {
                 return Ok(false);
             }
             delete_file(&path)
+        })
+        .await
+    }
+
+    async fn clean_up(&self, min_age: Duration) -> Result<(), CatalogError> {
+        let store = self.clone();
+        blocking(move || {
+            for (_, dir) in read_dir(&store.dir)? {
+                for item in fs::read_dir(&dir).map_err(failed("read", &dir))? {
+                    let path = item.map_err(failed("read", &dir))?.path();
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    if name.starts_with(TEMPORARY) && age(&path)?.is_some_and(|a| a >= min_age) {
+                        delete_file(&path)?;
+                    }
+                }
+            }
+            Ok(())
         })
         .await
     }
