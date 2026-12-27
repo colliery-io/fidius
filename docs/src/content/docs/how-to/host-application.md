@@ -76,6 +76,47 @@ let src = host.load_wasm_configured("rest-source", &Source_WASM_DESCRIPTOR, &cfg
 ```
 `examples/02_configure`.
 
+## Load from an exact path
+
+`load_path` loads one plugin from a path that you give, on any runtime. It does
+not use the search paths. Use it when your code already chose and verified the
+file.
+
+```rust
+use fidius::{LoadOptions, PluginInterface};
+use my_interface::__fidius_MyPlugin as api;
+
+let interface = PluginInterface::new(
+    &api::MyPlugin_PYTHON_DESCRIPTOR,
+    &api::MyPlugin_WASM_DESCRIPTOR,
+);
+let handle = host.load_path(
+    &path,              // a library file, or the folder of a Python or WASM package
+    Some("MyImpl"),     // None: the library must have exactly one plugin
+    &interface,
+    LoadOptions::new().config(&cfg),
+)?;
+```
+
+**Verify the file first.** `load_path` does not check a signature, also when the
+host has `require_signature(true)`. Use the functions of `fidius::signing`, and
+make sure that nobody can change the file between the check and the load. A WASM
+package with a precompiled `.cwasm` needs the same trust as a native library: the
+`.cwasm` is native code.
+
+| Option | Native | Python | WASM | Effect |
+|---|---|---|---|---|
+| `config(&cfg)` | yes | yes | yes | Binds the config once |
+| `grants([..])` | no | no | yes | Replaces the capabilities of the manifest. An empty list grants nothing |
+| `egress(policy)` | no | no | yes | Replaces the egress policy of the host |
+| `bind(functions)` | yes | no | yes | Gives [host functions](../../explanation/host-functions/) before the plugin is configured |
+
+An option that the runtime does not support fails the load.
+
+Python keeps one module for each module name in a process. So the load fails
+when the entry module would come from a different folder. Other modules are not
+checked: two packages that import a module of the same name share it.
+
 ## Call a method asynchronously, with a time limit
 
 Enable the `async` feature beside `host` (or `streaming`). Then

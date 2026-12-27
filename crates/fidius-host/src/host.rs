@@ -22,6 +22,7 @@ use ed25519_dalek::VerifyingKey;
 use fidius_core::descriptor::BufferStrategyKind;
 
 use crate::error::LoadError;
+use crate::load_options::{LoadOptions, PluginInterface};
 use crate::loader::{self, LoadedPlugin};
 use crate::signing;
 use crate::types::{PluginInfo, PluginRuntimeKind};
@@ -322,14 +323,7 @@ impl PluginHost {
                     Ok(loaded) => {
                         for plugin in loaded.plugins {
                             if plugin.info.name == name {
-                                loader::validate_against_interface(
-                                    &plugin,
-                                    self.expected_hash,
-                                    self.expected_strategy,
-                                )?;
-                                if let Some(n) = self.async_workers {
-                                    set_async_workers(&plugin.library, n)?;
-                                }
+                                self.admit_native(&plugin, self.expected_hash)?;
                                 return Ok(plugin);
                             }
                         }
@@ -347,6 +341,219 @@ impl PluginHost {
         }
         Err(LoadError::PluginNotFound {
             name: name.to_string(),
+        })
+    }
+
+    /// Check a native plugin that the load chose, and send its library the
+    /// worker count of the host.
+    fn admit_native(&self, plugin: &LoadedPlugin, hash: Option<u64>) -> Result<(), LoadError> {
+        loader::validate_against_interface(plugin, hash, self.expected_strategy)?;
+        if let Some(n) = self.async_workers {
+            set_async_workers(&plugin.library, n)?;
+        }
+        Ok(())
+    }
+
+    /// Load one plugin from an exact path, on any runtime.
+    ///
+    /// `path` is one of:
+    /// - a native library file,
+    /// - the folder of a Python or WASM package, with its `package.toml`.
+    ///
+    /// The host does not use its search paths, and it loads no other library
+    /// or package. `plugin` names the plugin in a native library. With `None`,
+    /// the library must have exactly one. A Python or WASM package has one
+    /// plugin, with the name of the package.
+    ///
+    /// The load fails when the plugin does not have the hash of `interface`;
+    /// [`PluginHostBuilder::interface_hash`] has no effect here. The other
+    /// settings of the host apply.
+    ///
+    /// # This call does not verify signatures
+    ///
+    /// [`PluginHostBuilder::require_signature`] and
+    /// [`PluginHostBuilder::trusted_keys`] have **no effect** on this call.
+    /// The caller verifies the file or the package first, with
+    /// [`signing`](crate::signing) or by its own rules, and makes sure that
+    /// it cannot change before the load. A native plugin runs with all the
+    /// rights of the host. So does the precompiled `.cwasm` of a WASM package:
+    /// it is native code, and the sandbox holds only if a compiler that you
+    /// trust made it.
+    ///
+    /// # Python
+    ///
+    /// Python keeps one module for each name in a process, and does not read
+    /// it again. The load fails when the entry module would come from outside
+    /// `path`. It does not check the other modules that the plugin imports: a
+    /// module with the same name in two packages is shared.
+    ///
+    /// ```ignore
+    /// let handle = host.load_path(
+    ///     &path,
+    ///     Some("BoxBlur"),
+    ///     &interface,
+    ///     LoadOptions::new().config(&config),
+    /// )?;
+    /// ```
+    pub fn load_path(
+        &self,
+        path: &Path,
+        plugin: Option<&str>,
+        interface: &PluginInterface,
+        options: LoadOptions,
+    ) -> Result<crate::handle::PluginHandle, LoadError> {
+        // Absolute: the system loader searches its own folders for a path that
+        // is only a file name.
+        let path = std::path::absolute(path)?;
+        #[cfg(feature = "tracing")]
+        tracing::info!(path = %path.display(), plugin_name = plugin, "loading plugin from a path");
+
+        if path.is_file() {
+            return self.load_native_path(&path, plugin, interface, options);
+        }
+        if !path.exists() {
+            return Err(LoadError::LibraryNotFound {
+                path: path.display().to_string(),
+            });
+        }
+        let not_loadable = |reason: String| LoadError::NotLoadable {
+            path: path.display().to_string(),
+            reason,
+        };
+        let manifest = fidius_core::package::load_manifest_untyped(&path)
+            .map_err(|e| not_loadable(e.to_string()))?;
+        use fidius_core::package::PackageRuntime;
+        let runtime = manifest.package.runtime();
+        if matches!(runtime, PackageRuntime::Rust) {
+            return Err(not_loadable(
+                "it is the source of a Rust plugin; give the path of its built library".into(),
+            ));
+        }
+        if let Some(name) = plugin.filter(|name| *name != manifest.package.name) {
+            return Err(LoadError::PluginNotInPackage {
+                path: path.display().to_string(),
+                name: name.to_string(),
+                available: vec![manifest.package.name.clone()],
+            });
+        }
+        match runtime {
+            PackageRuntime::Python => self.load_python_path(&path, interface, options),
+            _ => self.load_wasm_path(&path, interface, options),
+        }
+    }
+
+    fn load_native_path(
+        &self,
+        path: &Path,
+        name: Option<&str>,
+        interface: &PluginInterface,
+        options: LoadOptions,
+    ) -> Result<crate::handle::PluginHandle, LoadError> {
+        options.refuse_sandbox("native")?;
+        let config = options.config.as_ref().map(|c| c.wire()).transpose()?;
+
+        let mut plugins = loader::load_library(path)?.plugins;
+        let available = || plugins.iter().map(|p| p.info.name.clone()).collect();
+        let path = path.display().to_string();
+        let index = match name {
+            Some(name) => match plugins.iter().position(|p| p.info.name == name) {
+                Some(index) => index,
+                None => {
+                    return Err(LoadError::PluginNotInPackage {
+                        path,
+                        name: name.to_string(),
+                        available: available(),
+                    })
+                }
+            },
+            None => match plugins.len() {
+                1 => 0,
+                0 => {
+                    return Err(LoadError::NotLoadable {
+                        path,
+                        reason: "the library has no plugins".into(),
+                    })
+                }
+                _ => {
+                    return Err(LoadError::PluginNameRequired {
+                        path,
+                        available: available(),
+                    })
+                }
+            },
+        };
+        let plugin = plugins.swap_remove(index);
+        self.admit_native(&plugin, Some(interface.hash()))?;
+        // Before the construct: `configure` can call them.
+        for functions in &options.host_functions {
+            functions.bind_library(&plugin.library)?;
+        }
+        crate::handle::PluginHandle::construct_from_loaded(plugin, config.unwrap_or_default())
+    }
+
+    #[cfg(feature = "python")]
+    fn load_python_path(
+        &self,
+        dir: &Path,
+        interface: &PluginInterface,
+        options: LoadOptions,
+    ) -> Result<crate::handle::PluginHandle, LoadError> {
+        options.refuse_sandbox("Python")?;
+        options.refuse_host_functions("Python")?;
+        let config = options.config.as_ref().map(|c| c.json()).transpose()?;
+        let py = fidius_python::load_python_plugin_exact(dir, interface.python(), config).map_err(
+            |e| match e {
+                fidius_python::PythonLoadError::InterfaceHashMismatch { got, expected, .. } => {
+                    LoadError::InterfaceHashMismatch { got, expected }
+                }
+                e => LoadError::PythonLoad(e.to_string()),
+            },
+        )?;
+        python_handle(dir, interface.python(), py)
+    }
+
+    #[cfg(not(feature = "python"))]
+    fn load_python_path(
+        &self,
+        _dir: &Path,
+        _interface: &PluginInterface,
+        _options: LoadOptions,
+    ) -> Result<crate::handle::PluginHandle, LoadError> {
+        Err(LoadError::RuntimeNotEnabled {
+            runtime: "Python",
+            feature: "python",
+        })
+    }
+
+    #[cfg(feature = "wasm")]
+    fn load_wasm_path(
+        &self,
+        dir: &Path,
+        interface: &PluginInterface,
+        options: LoadOptions,
+    ) -> Result<crate::handle::PluginHandle, LoadError> {
+        let config = options.config.as_ref().map(|c| c.wire()).transpose()?;
+        require_wasm_files_inside(dir)?;
+        self.load_wasm_dir(
+            dir,
+            interface.wasm(),
+            options.egress.or_else(|| self.egress.clone()),
+            config,
+            options.grants,
+            &options.host_functions,
+        )
+    }
+
+    #[cfg(not(feature = "wasm"))]
+    fn load_wasm_path(
+        &self,
+        _dir: &Path,
+        _interface: &PluginInterface,
+        _options: LoadOptions,
+    ) -> Result<crate::handle::PluginHandle, LoadError> {
+        Err(LoadError::RuntimeNotEnabled {
+            runtime: "WASM",
+            feature: "wasm",
         })
     }
 
@@ -405,23 +612,9 @@ impl PluginHost {
         if self.require_signature {
             signing::verify_package_signature(&dir, &self.trusted_keys)?;
         }
-        let manifest = fidius_core::package::load_manifest_untyped(&dir)
-            .map_err(|e| LoadError::PythonLoad(e.to_string()))?;
         let py = fidius_python::load_python_plugin(&dir, descriptor)
             .map_err(|e| LoadError::PythonLoad(e.to_string()))?;
-        // Build the host-facing metadata from the manifest header + the
-        // interface descriptor. `buffer_strategy` is a cdylib concept and
-        // takes its no-op default for Python.
-        let info = crate::types::PluginInfo {
-            name: manifest.package.name.clone(),
-            interface_name: descriptor.interface_name.to_string(),
-            interface_hash: descriptor.interface_hash,
-            interface_version: manifest.package.interface_version,
-            capabilities: py.capabilities(),
-            buffer_strategy: fidius_core::descriptor::BufferStrategyKind::PluginAllocated,
-            runtime: crate::types::PluginRuntimeKind::Python,
-        };
-        Ok(crate::handle::PluginHandle::from_python(py, info))
+        python_handle(&dir, descriptor, py)
     }
 
     /// Load a **configured** Python plugin (FIDIUS-A-0006 / CI.4): serialize
@@ -440,22 +633,11 @@ impl PluginHost {
         if self.require_signature {
             signing::verify_package_signature(&dir, &self.trusted_keys)?;
         }
-        let manifest = fidius_core::package::load_manifest_untyped(&dir)
-            .map_err(|e| LoadError::PythonLoad(e.to_string()))?;
         let cfg = serde_json::to_value(config)
             .map_err(|e| LoadError::PythonLoad(format!("config serialize: {e}")))?;
         let py = fidius_python::load_python_plugin_configured(&dir, descriptor, &cfg)
             .map_err(|e| LoadError::PythonLoad(e.to_string()))?;
-        let info = crate::types::PluginInfo {
-            name: manifest.package.name.clone(),
-            interface_name: descriptor.interface_name.to_string(),
-            interface_hash: descriptor.interface_hash,
-            interface_version: manifest.package.interface_version,
-            capabilities: py.capabilities(),
-            buffer_strategy: fidius_core::descriptor::BufferStrategyKind::PluginAllocated,
-            runtime: crate::types::PluginRuntimeKind::Python,
-        };
-        Ok(crate::handle::PluginHandle::from_python(py, info))
+        python_handle(&dir, descriptor, py)
     }
 
     /// Find a WASM package directory by name across the search paths (matches
@@ -587,14 +769,29 @@ impl PluginHost {
         config: Option<&[u8]>,
         caps_override: Option<Vec<String>>,
     ) -> Result<crate::handle::PluginHandle, LoadError> {
-        use crate::executor::wasm::{WasmComponentExecutor, WasmMethod};
-
         let dir = self.find_wasm_package(name)?;
         // Signature policy — enforced identically to cdylib/Python loads.
         if self.require_signature {
             signing::verify_package_signature(&dir, &self.trusted_keys)?;
         }
-        let manifest = fidius_core::package::load_manifest_untyped(&dir)
+        self.load_wasm_dir(&dir, descriptor, egress, config, caps_override, &[])
+    }
+
+    /// Load the WASM package in `dir`. The caller found it and checked its
+    /// signature.
+    #[cfg(feature = "wasm")]
+    fn load_wasm_dir(
+        &self,
+        dir: &Path,
+        descriptor: &'static fidius_core::wasm_descriptor::WasmInterfaceDescriptor,
+        egress: Option<Arc<dyn crate::executor::wasm::EgressPolicy>>,
+        config: Option<&[u8]>,
+        caps_override: Option<Vec<String>>,
+        host_functions: &[crate::host_import::HostFunctions],
+    ) -> Result<crate::handle::PluginHandle, LoadError> {
+        use crate::executor::wasm::{WasmComponentExecutor, WasmMethod};
+
+        let manifest = fidius_core::package::load_manifest_untyped(dir)
             .map_err(|e| LoadError::WasmLoad(e.to_string()))?;
         let wasm_meta = manifest
             .wasm
@@ -705,6 +902,11 @@ impl PluginHost {
         if let Some(roots) = &self.tls_roots {
             executor.set_tls_roots(roots.clone());
         }
+        // Also before `configure`: the plugin can call them from it.
+        for functions in host_functions {
+            // SAFETY: the table of a `HostFunctions` lives for the process.
+            unsafe { executor.bind_host_table(functions.table()) }?;
+        }
         if let Some(cfg) = config {
             executor
                 .configure(cfg)
@@ -712,6 +914,62 @@ impl PluginHost {
         }
         Ok(crate::handle::PluginHandle::from_wasm(executor))
     }
+}
+
+/// Refuse a WASM package whose manifest names a file outside its folder, also
+/// through a link.
+#[cfg(feature = "wasm")]
+fn require_wasm_files_inside(dir: &Path) -> Result<(), LoadError> {
+    let manifest = fidius_core::package::load_manifest_untyped(dir)
+        .map_err(|e| LoadError::WasmLoad(e.to_string()))?;
+    let Some(wasm) = manifest.wasm else {
+        return Ok(()); // The load reports it.
+    };
+    let component = dir.join(&wasm.component);
+    let sibling = component.with_extension("cwasm");
+    let real_dir = dir.canonicalize()?;
+    for file in [
+        Some(component),
+        Some(sibling),
+        wasm.precompiled.map(|p| dir.join(p)),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        // A file that is not there is not loaded.
+        if file
+            .canonicalize()
+            .is_ok_and(|real| !real.starts_with(&real_dir))
+        {
+            return Err(LoadError::NotLoadable {
+                path: dir.display().to_string(),
+                reason: format!("{} is outside the package", file.display()),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// A handle for a loaded Python plugin. The metadata comes from the manifest
+/// and the descriptor; `buffer_strategy` is only for native plugins.
+#[cfg(feature = "python")]
+fn python_handle(
+    dir: &Path,
+    descriptor: &'static fidius_core::python_descriptor::PythonInterfaceDescriptor,
+    py: fidius_python::PythonPluginHandle,
+) -> Result<crate::handle::PluginHandle, LoadError> {
+    let manifest = fidius_core::package::load_manifest_untyped(dir)
+        .map_err(|e| LoadError::PythonLoad(e.to_string()))?;
+    let info = PluginInfo {
+        name: manifest.package.name.clone(),
+        interface_name: descriptor.interface_name.to_string(),
+        interface_hash: descriptor.interface_hash,
+        interface_version: manifest.package.interface_version,
+        capabilities: py.capabilities(),
+        buffer_strategy: BufferStrategyKind::PluginAllocated,
+        runtime: PluginRuntimeKind::Python,
+    };
+    Ok(crate::handle::PluginHandle::from_python(py, info))
 }
 
 /// Check if a path has a platform-appropriate dylib extension.

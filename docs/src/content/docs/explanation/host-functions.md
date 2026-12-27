@@ -85,9 +85,19 @@ is possible:
 If no table was installed (mismatch, or the host simply doesn't provide the
 interface), plugin calls return the typed `HostCallError::NotBound` — a
 recoverable error, never a crash and never a mis-dispatch. Binding is
-once-only per loaded library: a second bind fails with
+once-only per loaded library: a bind of a different table fails with
 `BIND_ERR_ALREADY_BOUND` rather than swapping the table under in-flight
-calls.
+calls. A second bind of the same table changes nothing and succeeds.
+
+`PluginHost::load_path` binds host functions before it configures the plugin,
+so the plugin can call them from its `configure`. This works for native and
+WASM plugins:
+
+```rust
+// Make the value once, and use it for each load.
+let functions = CloacinaHostBinding::functions(Arc::new(MyHost));
+let options = LoadOptions::new().config(&cfg).bind(functions);
+```
 
 ## The threading / async / reentrancy contract
 

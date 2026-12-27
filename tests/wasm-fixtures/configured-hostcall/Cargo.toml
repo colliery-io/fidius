@@ -1,0 +1,28 @@
+# Standalone WASM author fixture (FIDIUS-T-0228): a configured plugin that calls
+# a host function while it is configured.
+[workspace]
+
+[package]
+name = "configured-hostcall"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# The macros emit items that these features gate; declared so that the cfgs are
+# expected.
+[features]
+host = []
+wasm = []
+
+[dependencies]
+fidius-guest = { path = "../../../crates/fidius-guest" }
+fidius-macro = { path = "../../../crates/fidius-macro" }
+wit-bindgen = "0.44"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

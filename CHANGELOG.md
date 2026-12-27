@@ -18,6 +18,12 @@
   and `PluginLibrary` and the modules `package` and `signing` (feature `host`)
   (FIDIUS-T-0239). A host needs no direct dependency on `fidius-host` for them.
   `fidius_host::package` exports `PackageError` and `PackageManifest`.
+- `PluginHost::load_path` loads one plugin from an exact path, on any runtime,
+  with `LoadOptions`: config, WASM grants, egress policy and host functions
+  (FIDIUS-T-0228). It does not verify signatures: the caller does. Also new:
+  `PluginInterface`, `HostFunctions` and the generated
+  `<Trait>Binding::functions`.
+- `fidius_python::load_python_plugin_exact`.
 - `fidius_core::package::prepare_package`, the step that adds the Python
   dependencies, to call before a sign. Also `is_signed` and `PackChange`.
 
@@ -66,6 +72,13 @@ The native ABI and the interface hashes do not change. Rust API changes:
   Those are now in its `skipped` list, and so is an I/O error of a check of a
   signature, which stopped the load before. `load_wasm` and `load_python` do not
   change. A `match` that lists every variant does not compile.
+- New variants of `LoadError`: `PluginNameRequired`, `PluginNotInPackage`,
+  `NotLoadable`, `UnsupportedOption`, `RuntimeNotEnabled` and `ConfigRefused`.
+  New variant `PythonLoadError::ModuleFromElsewhere`. Only `load_path` and
+  `load_python_plugin_exact` give them. A `match` that lists every variant does
+  not compile.
+- A second bind of the same host-function table to one library now succeeds. It
+  gave `HostBindFailed` before. A different table still fails.
 
 ## 0.6.1 — extra CA roots for wasi:http (FIDIUS-T-0221)
 

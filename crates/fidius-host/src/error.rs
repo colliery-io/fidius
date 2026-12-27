@@ -68,6 +68,43 @@ pub enum LoadError {
         skipped: Vec<LoadError>,
     },
 
+    /// The library has several plugins, and the load names none of them.
+    #[error("{path} has several plugins; name one of: {}", .available.join(", "))]
+    PluginNameRequired {
+        path: String,
+        available: Vec<String>,
+    },
+
+    /// The library or package at an exact path does not have the plugin.
+    #[error("{path} has no plugin '{name}'; it has: {}", .available.join(", "))]
+    PluginNotInPackage {
+        path: String,
+        name: String,
+        available: Vec<String>,
+    },
+
+    /// The path is not a library or a package that a host can load.
+    #[error("cannot load {path}: {reason}")]
+    NotLoadable { path: String, reason: String },
+
+    /// The runtime of the plugin does not support an option of the load.
+    #[error("the load option '{option}' does not work for a {runtime} plugin")]
+    UnsupportedOption {
+        option: &'static str,
+        runtime: &'static str,
+    },
+
+    /// The host is built without the runtime of the plugin.
+    #[error("cannot load a {runtime} plugin: this host is built without the feature '{feature}'")]
+    RuntimeNotEnabled {
+        runtime: &'static str,
+        feature: &'static str,
+    },
+
+    /// A native plugin did not make its instance.
+    #[error("plugin '{name}' refused its config: it needs one, or the type is wrong")]
+    ConfigRefused { name: String },
+
     #[error("libloading error: {0}")]
     LibLoading(#[from] libloading::Error),
 

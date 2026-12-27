@@ -172,6 +172,11 @@ impl CdylibExecutor {
         }
     }
 
+    /// Whether the plugin made an instance.
+    pub(crate) fn has_instance(&self) -> bool {
+        !self.instance.is_null()
+    }
+
     /// Create a CdylibExecutor from a plugin descriptor already registered in
     /// the current process's inventory (via a `#[plugin_impl]` linked into
     /// the current binary as a normal rlib). No dylib is loaded — the
