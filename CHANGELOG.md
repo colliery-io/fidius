@@ -2,6 +2,16 @@
 
 # Changelog
 
+## Unreleased
+
+### Removed
+
+- `LoadPolicy` and `PluginHostBuilder::load_policy` (FIDIUS-T-0225). The host
+  never read the setting, so `Strict` and `Lenient` did the same, and the docs
+  were wrong: only `require_signature` decides if the host accepts an unsigned
+  plugin. Delete the call. To refuse unsigned plugins, use
+  `require_signature(true)` with `trusted_keys`.
+
 ## 0.6.1 — extra CA roots for wasi:http (FIDIUS-T-0221)
 
 A host can trust a private CA for the outbound HTTPS (`wasi:http`) of its

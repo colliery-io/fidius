@@ -24,13 +24,11 @@ use fidius_core::descriptor::BufferStrategyKind;
 use crate::error::LoadError;
 use crate::loader::{self, LoadedPlugin};
 use crate::signing;
-use crate::types::{LoadPolicy, PluginInfo, PluginRuntimeKind};
+use crate::types::{PluginInfo, PluginRuntimeKind};
 
 /// Host for loading and managing plugins.
-#[allow(dead_code)] // load_policy will be used for non-security validation (hash/version lenient)
 pub struct PluginHost {
     search_paths: Vec<PathBuf>,
-    load_policy: LoadPolicy,
     require_signature: bool,
     trusted_keys: Vec<VerifyingKey>,
     expected_hash: Option<u64>,
@@ -52,7 +50,6 @@ pub struct PluginHost {
 /// Builder for configuring a PluginHost.
 pub struct PluginHostBuilder {
     search_paths: Vec<PathBuf>,
-    load_policy: LoadPolicy,
     require_signature: bool,
     trusted_keys: Vec<VerifyingKey>,
     expected_hash: Option<u64>,
@@ -83,7 +80,6 @@ impl PluginHostBuilder {
     fn new() -> Self {
         Self {
             search_paths: Vec::new(),
-            load_policy: LoadPolicy::Strict,
             require_signature: false,
             trusted_keys: Vec::new(),
             expected_hash: None,
@@ -144,12 +140,6 @@ impl PluginHostBuilder {
         self
     }
 
-    /// Set the load policy (Strict or Lenient).
-    pub fn load_policy(mut self, policy: LoadPolicy) -> Self {
-        self.load_policy = policy;
-        self
-    }
-
     /// Require plugins to have valid signatures.
     pub fn require_signature(mut self, require: bool) -> Self {
         self.require_signature = require;
@@ -178,7 +168,6 @@ impl PluginHostBuilder {
     pub fn build(self) -> Result<PluginHost, LoadError> {
         Ok(PluginHost {
             search_paths: self.search_paths,
-            load_policy: self.load_policy,
             require_signature: self.require_signature,
             trusted_keys: self.trusted_keys,
             expected_hash: self.expected_hash,
@@ -307,7 +296,7 @@ impl PluginHost {
                     continue;
                 }
 
-                // Verify signature if required — always enforced regardless of LoadPolicy
+                // Verify signature if required, before the library is opened
                 if self.require_signature {
                     signing::verify_signature(&path, &self.trusted_keys)?;
                 }

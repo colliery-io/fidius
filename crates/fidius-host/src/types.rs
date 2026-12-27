@@ -74,13 +74,3 @@ impl PluginInfo {
         matches!(self.runtime, PluginRuntimeKind::Wasm)
     }
 }
-
-/// Controls how strictly the host validates plugins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum LoadPolicy {
-    /// Reject any validation failure, require signatures if configured.
-    #[default]
-    Strict,
-    /// Warn on unsigned plugins but allow loading.
-    Lenient,
-}

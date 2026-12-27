@@ -161,7 +161,7 @@ pub use fidius_core::async_runtime;
 // reach into `fidius-host` directly (FIDIUS-T-0176 facade-completeness audit).
 #[cfg(feature = "host")]
 pub use fidius_host::{
-    CallError, HostImportInfo, LoadError, LoadPolicy, LoadedLibrary, LoadedPlugin, PluginExecutor,
+    CallError, HostImportInfo, LoadError, LoadedLibrary, LoadedPlugin, PluginExecutor,
     PluginHandle, PluginHost, PluginHostBuilder, PluginInfo, PluginRuntimeKind,
 };
 
@@ -225,7 +225,6 @@ mod facade_host_surface {
         _handle: &crate::PluginHandle,
         _info: &crate::PluginInfo,
         _kind: crate::PluginRuntimeKind,
-        _policy: crate::LoadPolicy,
         _loaded: &crate::LoadedPlugin,
         _lib: &crate::LoadedLibrary,
         _exec: &dyn crate::PluginExecutor,

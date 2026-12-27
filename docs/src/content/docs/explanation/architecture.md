@@ -84,7 +84,7 @@ Each crate exists for a specific reason:
 |-------|---------------|
 | **fidius-core** | The only crate that both plugin and host link against. Defines the `#[repr(C)]` ABI contract: `PluginRegistry`, `PluginDescriptor`, `BufferStrategyKind`, `MetaKv`, `MethodMetaEntry`, status codes, wire serialization (bincode), and `PluginError`. Keeping this minimal ensures the plugin side stays light. |
 | **fidius-macro** | A `proc-macro` crate (required to be its own crate by Rust). Depends on `fidius-core` to call `interface_hash()` at compile time and reference descriptor types in generated code. Emits the typed `{Trait}Client` behind `#[cfg(feature = "host")]`. |
-| **fidius** | Facade that re-exports `fidius-core` types and `fidius-macro` macros. The opt-in `host` feature also re-exports `fidius-host::{PluginHandle, CallError, LoadError, PluginHost, PluginInfo, LoadPolicy}` so interface crates can declare `features = ["host"]` to expose the generated Client to consumers. |
+| **fidius** | Facade that re-exports `fidius-core` types and `fidius-macro` macros. The opt-in `host` feature also re-exports `fidius-host::{PluginHandle, CallError, LoadError, PluginHost, PluginInfo}` so interface crates can declare `features = ["host"]` to expose the generated Client to consumers. |
 | **fidius-host** | Host-side logic that plugins never need: `dlopen`/`dlsym` via `libloading`, architecture detection, Ed25519 signature verification, descriptor validation, thread-local arena pool (for Arena strategy), and `PluginHandle` for calling methods. Kept separate so plugin cdylibs do not link `libloading` or `ed25519-dalek`. |
 | **fidius-cli** | The `fidius` binary for scaffolding (`init-interface`, `init-plugin`, `init-host`), signing (`keygen`, `sign`, `verify`), inspection (`inspect`), and smoke-testing (`test`). Developer tooling, not a library. |
 | **fidius-test** | Testing helpers for plugin and host authors: `dylib_fixture` (cached cargo build of a plugin crate), signing fixtures (`fixture_keypair`, `sign_dylib`), and in-process Client construction via `Client::in_process(name)`. Added in 0.1.0. |
@@ -279,17 +279,11 @@ The package build flow has three stages:
 After building, the resulting dylib is loaded through the normal plugin
 pipeline (Stage 5 above): `dlopen`, validate, wrap in `PluginHandle`.
 
-### LoadPolicy enforcement
+### Signature enforcement
 
-When loading plugins, `PluginHost` accepts a `LoadPolicy`:
-
-- **`Strict`** (default) — any validation failure is a hard error.
-- **`Lenient`** — reserved for future non-security validation (e.g., hash
-  mismatches as warnings). Signature enforcement is **always strict**: when
-  `require_signature(true)` is set, every dylib must have a valid `.sig`
-  file, regardless of policy. The knob cannot be used to bypass signing.
-
-The policy is set via `PluginHostBuilder::load_policy(LoadPolicy::Strict)`.
+`require_signature(true)` on the `PluginHost` builder makes the host refuse a
+plugin that has no valid signature from one of its `trusted_keys`. Without it,
+the host does not check signatures. No other setting changes this.
 
 ### Where packages fit in the crate hierarchy
 
