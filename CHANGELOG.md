@@ -2,6 +2,32 @@
 
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `fidius package pack` no longer writes an archive whose signature it broke
+  (FIDIUS-T-0223). When a package was signed before its Python dependencies
+  were in `vendor/`, or before `--precompile`, the pack added files and the
+  signature did not verify after the unpack. The pack now refuses such a
+  package and says what to do: pack once unsigned, sign, pack again.
+- `fidius package pack` refuses an output inside the package folder, for
+  example `pack .` with no `--output`. The archive held an empty copy of
+  itself, and the signature of a signed package did not verify.
+- A failed `pip install` during a pack leaves no partial `vendor/`. The next
+  pack took it as complete before.
+
+### Added
+
+- `fidius_core::package::prepare_package`, the step that adds the Python
+  dependencies, to call before a sign. Also `is_signed` and `PackChange`.
+
+### Compatibility
+
+- New variants `PackageError::SignedPackageWouldChange` and
+  `PackageError::OutputInsidePackage`. A `match` that lists every variant does
+  not compile.
+
 ## 0.6.1 — extra CA roots for wasi:http (FIDIUS-T-0221)
 
 A host can trust a private CA for the outbound HTTPS (`wasi:http`) of its

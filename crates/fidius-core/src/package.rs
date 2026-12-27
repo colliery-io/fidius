@@ -259,6 +259,18 @@ pub enum PackageError {
     #[error("package signature invalid for {path}")]
     SignatureInvalid { path: String },
 
+    /// The package is signed, and the pack must change its files. The
+    /// signature would no longer verify (FIDIUS-T-0223).
+    #[error("{}", .change.message())]
+    SignedPackageWouldChange {
+        /// What the pack must change.
+        change: PackChange,
+    },
+
+    /// The archive would be inside the package folder, and so in itself.
+    #[error("the output {path} is inside the package: choose an output outside it")]
+    OutputInsidePackage { path: String },
+
     /// An error occurred creating or reading an archive.
     #[error("archive error: {0}")]
     ArchiveError(String),
@@ -297,6 +309,40 @@ pub enum PackageError {
     /// Archive contains more entries than the configured cap allows.
     #[error("archive contains more than {limit} entries — rejected")]
     TooManyEntries { limit: u32 },
+}
+
+/// A change that a pack makes to a package. It breaks a signature that is
+/// already there: see [`PackageError::SignedPackageWouldChange`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackChange {
+    /// Install the Python dependencies into `vendor/`.
+    PythonDependencies,
+    /// Add a precompiled `.cwasm` file and record it in `package.toml`.
+    Precompile,
+}
+
+impl PackChange {
+    fn message(self) -> String {
+        let (reason, last_step) = match self {
+            Self::PythonDependencies => (
+                "its Python dependencies are not in vendor/ yet",
+                "pack again",
+            ),
+            Self::Precompile => (
+                "--precompile adds a .cwasm file and edits package.toml",
+                "pack again without --precompile",
+            ),
+        };
+        format!(
+            "package.sig covers the files of the package as they are, and {reason}. \
+             Delete package.sig and pack once, then sign the package and {last_step}"
+        )
+    }
+}
+
+/// Whether the package at `dir` has a `package.sig`. This does not check it.
+pub fn is_signed(dir: &Path) -> bool {
+    dir.join("package.sig").exists()
 }
 
 /// Options controlling archive extraction safety limits.
@@ -469,6 +515,22 @@ fn collect_archive_files(
     Ok(())
 }
 
+/// Whether a file at `path` is one that [`collect_archive_files`] finds in
+/// `dir`: inside it, and not in a folder that the archive leaves out.
+fn is_archived(dir: &Path, path: &Path) -> bool {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    // A folder that does not exist gives an error when the file is created.
+    let (Ok(dir), Ok(parent)) = (dir.canonicalize(), parent.canonicalize()) else {
+        return false;
+    };
+    parent
+        .strip_prefix(&dir)
+        .is_ok_and(|inside| !inside.iter().any(|part| part == "target" || part == ".git"))
+}
+
 /// Result of packing a package, including any warnings.
 #[derive(Debug)]
 pub struct PackResult {
@@ -487,6 +549,9 @@ pub struct PackResult {
 ///   emit a tracing warning and proceed (zero-dep python plugin).
 /// - If pip fails, surface its stderr as `PackageError::ArchiveError` so the
 ///   user sees the resolver/build error directly.
+/// - pip installs into a temporary folder first. So a failed install leaves no
+///   partial `vendor/`, and a signed package that needs new files is refused
+///   with no change to it.
 fn vendor_python_deps(dir: &Path, py: &PythonPackageMeta) -> Result<(), PackageError> {
     let vendor_dir = dir.join("vendor");
     if vendor_dir.exists() {
@@ -513,6 +578,9 @@ fn vendor_python_deps(dir: &Path, py: &PythonPackageMeta) -> Result<(), PackageE
         "vendoring python deps via pip"
     );
 
+    let staging = tempfile::TempDir::new_in(dir).map_err(PackageError::Io)?;
+    let staged = staging.path().join("vendor");
+
     // `python3 -m pip` rather than bare `pip` so we use whichever interpreter
     // happens to be on PATH and avoid relying on a separately-installed pip
     // shim. `Command` invokes the binary directly, bypassing shell aliases.
@@ -523,7 +591,7 @@ fn vendor_python_deps(dir: &Path, py: &PythonPackageMeta) -> Result<(), PackageE
         .arg("-r")
         .arg(&req_path)
         .arg("--target")
-        .arg(&vendor_dir)
+        .arg(&staged)
         .arg("--quiet")
         .output()
         .map_err(|e| {
@@ -541,6 +609,36 @@ fn vendor_python_deps(dir: &Path, py: &PythonPackageMeta) -> Result<(), PackageE
         )));
     }
 
+    // Nothing to install: pip makes no folder, or an empty one (it depends on
+    // the version of pip).
+    let mut installed = Vec::new();
+    if staged.exists() {
+        collect_archive_files(&staged, &staged, &mut installed)?;
+    }
+    if installed.is_empty() {
+        return Ok(());
+    }
+    if is_signed(dir) {
+        return Err(PackageError::SignedPackageWouldChange {
+            change: PackChange::PythonDependencies,
+        });
+    }
+    std::fs::rename(&staged, &vendor_dir).map_err(PackageError::Io)
+}
+
+/// Add the files that a package needs before it is signed: for a Python
+/// package, its dependencies in `vendor/`. [`pack_package`] does this too. Call
+/// it alone to sign the package between the two: prepare, sign, pack.
+///
+/// A second call changes nothing. A signed package that needs new files gives
+/// [`PackageError::SignedPackageWouldChange`], and does not change.
+pub fn prepare_package(dir: &Path) -> Result<(), PackageError> {
+    let manifest = load_manifest_untyped(dir)?;
+    if matches!(manifest.package.runtime(), PackageRuntime::Python) {
+        if let Some(py_meta) = manifest.python.as_ref() {
+            vendor_python_deps(dir, py_meta)?;
+        }
+    }
     Ok(())
 }
 
@@ -555,8 +653,15 @@ fn vendor_python_deps(dir: &Path, py: &PythonPackageMeta) -> Result<(), PackageE
 /// <requirements> --target ./vendor/` runs first and the result is included
 /// in the archive. Pre-existing `vendor/` is respected and used as-is.
 ///
+/// A signed package that needs this step is refused with
+/// [`PackageError::SignedPackageWouldChange`]: the new files would break its
+/// signature. This does not check the signature itself, because it has no key.
+///
 /// If `output` is `None`, the archive is written to the current directory
 /// as `{name}-{version}.fid`.
+///
+/// An output inside the package gives [`PackageError::OutputInsidePackage`]: the
+/// archive would hold itself, and a signature would not verify.
 pub fn pack_package(dir: &Path, output: Option<&Path>) -> Result<PackResult, PackageError> {
     use bzip2::write::BzEncoder;
     use bzip2::Compression;
@@ -566,22 +671,19 @@ pub fn pack_package(dir: &Path, output: Option<&Path>) -> Result<PackResult, Pac
     let prefix = format!("{}-{}", pkg.name, pkg.version);
     let ext = pkg.extension();
 
-    // For Python packages: vendor declared deps into vendor/ before archiving.
-    // Pre-existing vendor/ is respected (plugin author may pre-vendor for
-    // reproducibility), missing requirements + missing vendor/ produces a
-    // tracing warning but is not fatal (a Python plugin with no deps is fine).
-    if matches!(pkg.runtime(), PackageRuntime::Python) {
-        if let Some(py_meta) = manifest.python.as_ref() {
-            vendor_python_deps(dir, py_meta)?;
-        }
-    }
-
-    let unsigned = !dir.join("package.sig").exists();
+    let unsigned = !is_signed(dir);
 
     let out_path = match output {
         Some(p) => p.to_path_buf(),
         None => PathBuf::from(format!("{prefix}.{ext}")),
     };
+    if is_archived(dir, &out_path) {
+        return Err(PackageError::OutputInsidePackage {
+            path: out_path.display().to_string(),
+        });
+    }
+
+    prepare_package(dir)?;
 
     let file = std::fs::File::create(&out_path).map_err(|e| {
         PackageError::ArchiveError(format!("failed to create {}: {e}", out_path.display()))
@@ -1639,6 +1741,20 @@ mod tests {
         let extracted = unpack_package(&fid, extract.path()).unwrap();
         assert!(extracted.join("vendor/fake_module.py").exists());
         assert!(extracted.join("py_pack_test.py").exists());
+    }
+
+    #[test]
+    fn prepare_leaves_a_signed_package_with_its_dependencies_alone() {
+        let pkg_dir = TempDir::new().unwrap();
+        make_python_package(pkg_dir.path(), Some("anything==1.0\n"));
+        let vendor = pkg_dir.path().join("vendor");
+        std::fs::create_dir(&vendor).unwrap();
+        std::fs::write(vendor.join("dep.py"), b"x = 1\n").unwrap();
+        std::fs::write(pkg_dir.path().join("package.sig"), [0u8; 64]).unwrap();
+        let before = package_digest(pkg_dir.path()).unwrap();
+
+        prepare_package(pkg_dir.path()).expect("nothing to add");
+        assert_eq!(package_digest(pkg_dir.path()).unwrap(), before);
     }
 
     #[test]
