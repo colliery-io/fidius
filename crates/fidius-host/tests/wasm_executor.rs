@@ -149,21 +149,25 @@ static METHOD_DESCS: [WasmMethodDesc; 4] = [
         name: "greet",
         wire_raw: false,
         streaming: false,
+        optional: false,
     },
     WasmMethodDesc {
         name: "add",
         wire_raw: false,
         streaming: false,
+        optional: false,
     },
     WasmMethodDesc {
         name: "echo-bytes",
         wire_raw: true,
         streaming: false,
+        optional: false,
     },
     WasmMethodDesc {
         name: "probe-env",
         wire_raw: false,
         streaming: false,
+        optional: false,
     },
 ];
 static GREETER_DESC: WasmInterfaceDescriptor = WasmInterfaceDescriptor {

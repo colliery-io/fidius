@@ -53,6 +53,11 @@ jobs:
           else
             cargo test --workspace
           fi
+      # No crate of the workspace turns on `python` of fidius-host, so the step
+      # above does not run its Python tests (FIDIUS-T-0227).
+      - name: Run Python-backend tests
+        if: matrix.profile == 'dev'
+        run: cargo test -p fidius-host --features python,async,streaming
 
   wasm:
     name: WASM backend (component model)

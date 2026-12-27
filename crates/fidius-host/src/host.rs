@@ -398,14 +398,14 @@ impl PluginHost {
         let py = fidius_python::load_python_plugin(&dir, descriptor)
             .map_err(|e| LoadError::PythonLoad(e.to_string()))?;
         // Build the host-facing metadata from the manifest header + the
-        // interface descriptor. `capabilities`/`buffer_strategy` are cdylib
-        // concepts and take their no-op defaults for Python.
+        // interface descriptor. `buffer_strategy` is a cdylib concept and
+        // takes its no-op default for Python.
         let info = crate::types::PluginInfo {
             name: manifest.package.name.clone(),
             interface_name: descriptor.interface_name.to_string(),
             interface_hash: descriptor.interface_hash,
             interface_version: manifest.package.interface_version,
-            capabilities: 0,
+            capabilities: py.capabilities(),
             buffer_strategy: fidius_core::descriptor::BufferStrategyKind::PluginAllocated,
             runtime: crate::types::PluginRuntimeKind::Python,
         };
@@ -439,7 +439,7 @@ impl PluginHost {
             interface_name: descriptor.interface_name.to_string(),
             interface_hash: descriptor.interface_hash,
             interface_version: manifest.package.interface_version,
-            capabilities: 0,
+            capabilities: py.capabilities(),
             buffer_strategy: fidius_core::descriptor::BufferStrategyKind::PluginAllocated,
             runtime: crate::types::PluginRuntimeKind::Python,
         };
@@ -640,7 +640,7 @@ impl PluginHost {
             .map_err(|e| LoadError::WasmLoad(e.to_string()))
         };
 
-        let executor = match cwasm_path {
+        let mut executor = match cwasm_path {
             Some(cwasm) if cwasm.exists() => {
                 let bytes = std::fs::read(&cwasm)?;
                 // SAFETY: .cwasm is produced by `fidius pack`
@@ -672,6 +672,9 @@ impl PluginHost {
             _ => jit(interface, methods, capabilities, info)?,
         };
 
+        // Which optional methods the component has (FIDIUS-T-0227).
+        executor.resolve_optional_methods(descriptor.methods.iter().map(|m| m.optional));
+
         // Interface-hash integrity check (parity with cdylib/Python).
         let got = executor
             .interface_hash()
@@ -685,7 +688,6 @@ impl PluginHost {
 
         // FIDIUS-A-0006 / CI.3: bind config once via the guest `fidius-configure`
         // export, retaining a persistent store for subsequent method calls.
-        let mut executor = executor;
         // Before `configure`: the configured store takes its TLS config at
         // instantiation (FIDIUS-T-0221).
         if let Some(roots) = &self.tls_roots {

@@ -128,6 +128,18 @@ if handle.has_capability(ImageFilter_CAP_PROCESS_V2.trailing_zeros()) {
 The `has_capability()` method asserts that the bit index is less than 64
 and checks `capabilities & (1u64 << bit) != 0`.
 
+### Python and WASM Plugins
+
+A Python or WASM plugin has no descriptor with a bitfield. The host finds the
+bits at load instead: it looks for each optional method in the Python module
+(or the configured instance), or in the exports of the WASM component. The bit
+order is the same as for a native plugin, so the generated client and
+`has_capability()` work the same on each runtime.
+
+A plugin without an optional method still loads. `PluginHost::discover()` does
+not load Python and WASM packages, so the `capabilities` it gives for them
+are 0.
+
 ## Breaking vs Non-Breaking Changes
 
 | Change | Breaking? | Detection mechanism | Action required |

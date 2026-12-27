@@ -31,20 +31,24 @@ const GREETER_METHODS: [PythonMethodDesc; 3] = [
     PythonMethodDesc {
         name: "greet",
         wire_raw: false,
+        optional: false,
     },
     PythonMethodDesc {
         name: "double",
         wire_raw: false,
+        optional: false,
     },
     PythonMethodDesc {
         name: "reverse_bytes",
         wire_raw: true,
+        optional: false,
     },
 ];
 
 const ERROR_METHODS: [PythonMethodDesc; 1] = [PythonMethodDesc {
     name: "boom",
     wire_raw: false,
+    optional: false,
 }];
 
 /// Make a `'static` interface descriptor with a unique name so each test
