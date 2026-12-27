@@ -30,7 +30,7 @@ In your **plugin crate's** `Cargo.toml`, enable the feature:
 
 ```toml
 [dependencies]
-fidius = { version = "0.5", features = ["async"] }
+fidius = { version = "0.6", features = ["async"] }
 tokio = { version = "1", features = ["time"] }
 ```
 
@@ -59,7 +59,7 @@ In your plugin crate, write the `impl` block with `async fn` just as you would
 in normal Rust:
 
 ```rust
-use my_interface::{plugin_impl, AsyncProcessor};
+use my_interface::{plugin_impl, AsyncProcessor, __fidius_AsyncProcessor};
 
 pub struct MyProcessor;
 
@@ -130,7 +130,7 @@ Use the facade:
 
 ```toml
 [dependencies]
-fidius = { version = "0.5", features = ["wasi-p3"] }
+fidius = { version = "0.6", features = ["wasi-p3"] }
 wit-bindgen = "0.62"
 ```
 
@@ -138,8 +138,8 @@ Or the two guest crates:
 
 ```toml
 [dependencies]
-fidius-guest = { version = "0.5", features = ["wasi-p3"] }
-fidius-macro = { version = "0.5", features = ["wasi-p3"] }
+fidius-guest = { version = "0.6", features = ["wasi-p3"] }
+fidius-macro = { version = "0.6", features = ["wasi-p3"] }
 wit-bindgen = "0.62"
 ```
 

@@ -65,7 +65,7 @@ When `--extension` is provided, a `fidius.toml` file is written containing
 that implement this interface, and the extension is propagated into the plugin's
 `package.toml`.
 
-**`Cargo.toml`** contains a `[dependencies]` entry for `fidius`. **`src/lib.rs`** contains a skeleton trait with `#[fidius::plugin_interface(version = 1, buffer = PluginAllocated)]`, a single `fn process(&self, input: String) -> String` method, and re-exports of `fidius::plugin_impl` and `fidius::PluginError` so plugin crates only need to depend on the interface crate.
+**`Cargo.toml`** contains a `[dependencies]` entry for `fidius`. **`src/lib.rs`** contains a skeleton trait with `#[fidius::plugin_interface(version = 1, buffer = PluginAllocated)]`, a single `fn process(&self, input: String) -> String` method, and re-exports of `fidius::plugin_impl` and `fidius::PluginError` so a plugin crate can import them with the trait.
 
 **Dependency resolution algorithm:**
 
@@ -112,7 +112,7 @@ fidius init-plugin <NAME> --interface <INTERFACE> --trait <TRAIT_NAME> [--path <
     lib.rs
 ```
 
-**`Cargo.toml`** sets `crate-type = ["cdylib"]` and includes dependencies on the interface crate and `fidius`. The interface crate name is extracted from the `--interface` value (file name component), and hyphens are converted to underscores for the Rust module name.
+**`Cargo.toml`** sets `crate-type = ["cdylib", "rlib"]` and includes dependencies on the interface crate and `fidius`. The interface crate name is extracted from the `--interface` value (file name component), and hyphens are converted to underscores for the Rust module name.
 
 **`src/lib.rs`** contains a struct `My{TraitName}`, a `#[plugin_impl(TraitName)]` block with a stub method, and `fidius::fidius_plugin_registry!()`.
 

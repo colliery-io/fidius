@@ -97,7 +97,7 @@ edition = "2021"
 host = ["fidius/host"]
 
 [dependencies]
-fidius = "0.1"
+fidius = "0.6"
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -130,10 +130,11 @@ Key points:
 - `#[fidius::plugin_interface(version = 1, buffer = PluginAllocated)]`
   annotates the trait. `version` is a user-chosen integer you bump when the
   interface changes. `buffer = PluginAllocated` means the plugin allocates the
-  output buffer (the only strategy currently supported).
+  output buffer. The other strategy is `Arena`: see
+  [Buffer Strategies](../../explanation/buffer-strategies/).
 - The trait requires `Send + Sync`, methods take `&self`, and all argument/return types must implement Serde's `Serialize + Deserialize` -- see the [ABI specification](../../reference/abi-specification/) for the full requirements.
-- The crate re-exports `fidius::plugin_impl` and `fidius::PluginError` so
-  plugin crates only need to depend on the interface crate.
+- The crate re-exports `fidius::plugin_impl` and `fidius::PluginError`, so a
+  plugin crate can import them with the trait.
 
 The `#[plugin_interface]` macro generates a vtable, interface hash, and descriptor builder behind the scenes -- see the [ABI specification](../../reference/abi-specification/) for the full list.
 
@@ -170,14 +171,16 @@ crate-type = ["cdylib"]
 
 [dependencies]
 calculator-interface = { path = "../calculator-interface" }
-fidius-core = { version = "0.1" }
+fidius = "0.6"
 serde = { version = "1", features = ["derive"] }
 ```
 
 ### calculator-plugin/src/lib.rs
 
 ```rust
-use calculator_interface::{plugin_impl, Calculator, AddInput, AddOutput};
+use calculator_interface::{
+    plugin_impl, AddInput, AddOutput, Calculator, __fidius_Calculator,
+};
 
 pub struct BasicCalculator;
 
@@ -190,7 +193,7 @@ impl Calculator for BasicCalculator {
     }
 }
 
-fidius_core::fidius_plugin_registry!();
+fidius::fidius_plugin_registry!();
 ```
 
 Key points:
@@ -198,7 +201,12 @@ Key points:
 - `#[plugin_impl(Calculator)]` generates the FFI (Foreign Function Interface -- the mechanism for calling across language or binary boundaries) shims, a static vtable (a table of function pointers, one per method), and a
   `PluginDescriptor` for `BasicCalculator`. The attribute argument is the trait
   name -- it must match the trait annotated with `#[plugin_interface]`.
-- `fidius_core::fidius_plugin_registry!()` emits the `fidius_get_registry`
+- Import `__fidius_Calculator` too. It is the module that `#[plugin_interface]`
+  generates beside the trait, and the code of `#[plugin_impl]` uses it.
+- The generated code uses the `fidius` crate, so the plugin crate depends on it.
+  To hide it from plugin authors, see
+  [White-Label an Interface](../../how-to/white-label-interface/).
+- `fidius::fidius_plugin_registry!()` emits the `fidius_get_registry`
   export symbol that the host looks up at runtime. Call it exactly once per
   cdylib crate. It collects all `#[plugin_impl]` descriptors in the crate
   (you can have multiple plugins in one dylib).
@@ -236,7 +244,7 @@ edition = "2021"
 # generated CalculatorClient type and pulls in fidius-host through the
 # fidius facade.
 calculator-interface = { path = "../calculator-interface", features = ["host"] }
-fidius-host = { version = "0.1" }
+fidius-host = "0.6"
 ```
 
 ### calculator-host/src/main.rs
@@ -340,7 +348,7 @@ plugin found.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `PluginNotFound` | Plugin name doesn't match | The name is the Rust struct name (`BasicCalculator`), not the crate name |
-| `SymbolNotFound` | Missing registry export | Ensure `fidius_core::fidius_plugin_registry!()` is called in the plugin's `lib.rs` |
+| `SymbolNotFound` | Missing registry export | Ensure `fidius::fidius_plugin_registry!()` is called in the plugin's `lib.rs` |
 | `InvalidMagic` | Corrupt or non-fidius dylib | Check that the dylib was built from a fidius plugin crate |
 | Deserialization error | Mismatched struct fields | Input/output structs in host must have identical field names and types to the interface crate |
 

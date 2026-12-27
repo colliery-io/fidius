@@ -14,6 +14,10 @@
 
 ### Added
 
+- The `fidius` facade exports `TlsRoots` and `TlsRootsError` (feature `wasm`),
+  and `PluginLibrary` and the modules `package` and `signing` (feature `host`)
+  (FIDIUS-T-0239). A host needs no direct dependency on `fidius-host` for them.
+  `fidius_host::package` exports `PackageError` and `PackageManifest`.
 - `fidius_core::package::prepare_package`, the step that adds the Python
   dependencies, to call before a sign. Also `is_signed` and `PackChange`.
 

@@ -52,7 +52,7 @@ fidius init-plugin calc-plugin --interface calculator-interface --trait Calculat
 Implement the trait in `calc-plugin/src/lib.rs`:
 
 ```rust
-use calculator_interface::{plugin_impl, Calculator, PluginError};
+use calculator_interface::{plugin_impl, Calculator, __fidius_Calculator};
 
 pub struct MyCalculator;
 
@@ -76,7 +76,7 @@ impl Calculator for MyCalculator {
     }
 }
 
-fidius_core::fidius_plugin_registry!();
+fidius::fidius_plugin_registry!();
 ```
 
 ## 3. Add a package manifest
@@ -162,14 +162,15 @@ fidius package build ./calc-plugin --debug
 
 ## 7. Sign the package
 
-Generate a keypair and sign the package manifest:
+Generate a keypair and sign the package:
 
 ```bash
 fidius keygen --out publisher
 fidius package sign --key publisher.secret ./calc-plugin
 ```
 
-This signs the `package.toml` file and writes a `.sig` file alongside it.
+This signs a digest of all the files of the package, except `target/` and `.git/`,
+and writes the signature to `package.sig` in the package.
 
 ## 8. Pack the package for distribution
 

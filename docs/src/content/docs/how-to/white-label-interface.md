@@ -23,7 +23,7 @@ Not:
 ```toml
 [dependencies]
 cloacina-plugin = "1.0"
-fidius = "0.1"  # implementation detail leak
+fidius = "0.6"  # implementation detail leak
 ```
 
 ## Step 1: Create the interface crate
@@ -40,9 +40,9 @@ Edit `cloacina-plugin/src/lib.rs`:
 // Re-export fidius so plugin crates can access it through us
 pub use fidius;
 
-// Use crate = "crate" so generated code resolves fidius through
+// Use crate = "crate::fidius" so generated code resolves fidius through
 // this crate's re-export, not a direct fidius dependency
-#[fidius::plugin_interface(version = 1, buffer = PluginAllocated, crate = "crate")]
+#[fidius::plugin_interface(version = 1, buffer = PluginAllocated, crate = "crate::fidius")]
 pub trait CloacinaPlugin: Send + Sync {
     fn execute(&self, input: String) -> String;
     fn version(&self) -> String;
@@ -53,7 +53,7 @@ pub use fidius::plugin_impl;
 pub use fidius::PluginError;
 ```
 
-The `crate = "crate"` attribute tells the generated companion module to resolve
+The `crate = "crate::fidius"` attribute tells the generated companion module to resolve
 fidius types through `crate::fidius::` instead of `fidius::` directly.
 
 ## Step 3: Plugin authors use your crate only
@@ -76,7 +76,7 @@ cloacina-plugin = "1.0"
 Their `src/lib.rs`:
 
 ```rust
-use cloacina_plugin::{plugin_impl, CloacinaPlugin, PluginError, __fidius_CloacinaPlugin};
+use cloacina_plugin::{plugin_impl, CloacinaPlugin, __fidius_CloacinaPlugin};
 
 pub struct MyPlugin;
 

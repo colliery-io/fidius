@@ -55,6 +55,7 @@ fidius init-plugin    my-plugin --interface my-api --trait ImageFilter
 You then fill in two small pieces of code. **In the interface crate**, annotate the trait — the macro generates the vtable, ABI hash, and the host-side typed proxy:
 
 ```rust
+pub use fidius::plugin_impl;
 use serde::{Deserialize, Serialize};
 
 #[fidius::plugin_interface(version = 1, buffer = PluginAllocated)]
@@ -71,7 +72,7 @@ pub struct ApplyOutput { pub pixels: Vec<u8> }
 **In the plugin crate**, annotate your `impl` and emit the registry — that's all the FFI you write:
 
 ```rust
-use my_api::{plugin_impl, ImageFilter, ApplyInput, ApplyOutput};
+use my_api::{plugin_impl, ApplyInput, ApplyOutput, ImageFilter, __fidius_ImageFilter};
 
 pub struct Invert;
 
