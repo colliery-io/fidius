@@ -22,6 +22,7 @@ pub mod handle;
 pub mod host;
 pub mod host_import;
 mod library;
+pub mod load_options;
 pub mod loader;
 pub mod package;
 pub mod signing;
@@ -33,7 +34,8 @@ pub use error::{CallError, LoadError};
 pub use executor::PluginExecutor;
 pub use handle::PluginHandle;
 pub use host::{PluginHost, PluginHostBuilder};
-pub use host_import::HostImportInfo;
+pub use host_import::{HostFunctions, HostImportInfo};
+pub use load_options::{LoadOptions, PluginInterface};
 pub use loader::{LoadedLibrary, LoadedPlugin, PluginLibrary};
 #[cfg(feature = "streaming")]
 pub use stream::{ChunkStream, StreamExecutor};

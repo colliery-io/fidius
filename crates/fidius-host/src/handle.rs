@@ -133,6 +133,23 @@ impl PluginHandle {
         })
     }
 
+    /// Construct an instance with config bytes, and fail when the plugin gives
+    /// none. A method call on a null instance would crash.
+    pub(crate) fn construct_from_loaded(
+        plugin: crate::loader::LoadedPlugin,
+        cfg: &[u8],
+    ) -> Result<Self, LoadError> {
+        let executor = CdylibExecutor::from_loaded_with_config(plugin, cfg);
+        if !executor.has_instance() {
+            return Err(LoadError::ConfigRefused {
+                name: executor.info().name.clone(),
+            });
+        }
+        Ok(Self {
+            backend: Backend::Cdylib(Arc::new(executor)),
+        })
+    }
+
     /// Look up a descriptor in the current process's inventory registry by
     /// `plugin_name` (the Rust struct name passed to `#[plugin_impl]`).
     pub fn find_in_process_descriptor(

@@ -27,12 +27,14 @@
 //! `#[host_interface]` macro generates a typed `<Trait>Binding::bind` that
 //! feeds the interface's own constants through [`bind_host_interface`].
 
+use std::collections::HashMap;
 use std::ffi::CStr;
+use std::sync::Mutex;
 
 use fidius_core::descriptor::{ABI_VERSION, FIDIUS_MAGIC};
 use fidius_core::host_ffi::{
-    bind_status_message, HostFunctionTable, HostImportDescriptor, HostImportRegistry, BIND_OK,
-    HOST_IMPORTS_VERSION,
+    bind_status_message, HostFunctionTable, HostImportDescriptor, HostImportRegistry,
+    BIND_ERR_ALREADY_BOUND, BIND_OK, HOST_IMPORTS_VERSION,
 };
 use libloading::Library;
 
@@ -48,6 +50,73 @@ pub struct HostImportInfo {
     /// `#[host_interface(version = N)]` the plugin was built against.
     pub interface_version: u32,
 }
+
+/// One host interface that a host offers to the plugins it loads, for
+/// [`LoadOptions::bind`](crate::LoadOptions::bind). Works for native and WASM
+/// plugins.
+///
+/// Make it with the generated `<Trait>Binding::functions(host)`. Each call of
+/// that function keeps `host` for the rest of the process, so make the value
+/// once and use it for each load.
+#[derive(Clone, Copy)]
+pub struct HostFunctions {
+    table: &'static HostFunctionTable,
+}
+
+impl HostFunctions {
+    /// Wrap a host-function table. The generated `<Trait>Binding::functions`
+    /// calls it.
+    ///
+    /// # Safety
+    /// `table` must point to a valid [`HostFunctionTable`] that lives for the
+    /// rest of the process, such as one from `<Trait>Binding::table`.
+    pub unsafe fn from_table(table: *const HostFunctionTable) -> Self {
+        assert!(!table.is_null(), "a host-function table is not null");
+        // SAFETY: not null, and valid for the process by the contract.
+        Self {
+            table: unsafe { &*table },
+        }
+    }
+
+    /// The name of the host interface.
+    pub fn interface_name(&self) -> &'static str {
+        // SAFETY: a static NUL-terminated string by the table's contract.
+        unsafe { CStr::from_ptr(self.table.interface_name) }
+            .to_str()
+            .unwrap_or("<invalid>")
+    }
+
+    /// Bind to a native library. Gives `false` when no plugin in it uses the
+    /// interface.
+    pub(crate) fn bind_library(&self, library: &Library) -> Result<bool, LoadError> {
+        bind_host_interface(
+            library,
+            self.interface_name(),
+            self.table.interface_hash,
+            self.table.interface_version,
+            || self.table,
+        )
+    }
+
+    #[cfg(feature = "wasm")]
+    pub(crate) fn table(&self) -> *const HostFunctionTable {
+        self.table
+    }
+}
+
+impl std::fmt::Debug for HostFunctions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("HostFunctions")
+            .field(&self.interface_name())
+            .finish()
+    }
+}
+
+/// The table that each import was bound to: the address of the import in its
+/// library, and the address of the table. An entry can outlive its library. It
+/// is read only when the plugin says that it has a table, and each bind of
+/// [`bind_host_interface`] writes it.
+static BOUND_TABLES: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
 
 /// Signature of the optional `fidius_get_host_imports` export.
 type GetHostImportsFn = unsafe extern "C" fn() -> *const HostImportRegistry;
@@ -142,7 +211,8 @@ pub fn list_host_imports(library: &Library) -> Result<Vec<HostImportInfo>, LoadE
 ///   interface. The table is not installed; any plugin-side call would
 ///   surface as a typed `NotBound` error, never a mis-dispatch;
 /// - `Err(LoadError::HostBindFailed)` — the plugin's bind shim rejected the
-///   table (e.g. already bound by an earlier call).
+///   table (e.g. already bound to a different table by an earlier call). A
+///   second bind of the same table gives `Ok(true)`.
 pub fn bind_host_interface(
     library: &Library,
     expected_name: &str,
@@ -189,9 +259,21 @@ pub fn bind_host_interface(
         }
 
         let table = build_table();
-        // SAFETY: `bind` is a static function in the loaded library; the
-        // table is process-lifetime per `build_table`'s contract.
-        let status = unsafe { (desc.bind)(table) };
+        let status = {
+            let mut bound = BOUND_TABLES.lock().unwrap_or_else(|e| e.into_inner());
+            let bound = bound.get_or_insert_with(HashMap::new);
+            let import = desc as *const HostImportDescriptor as usize;
+            // SAFETY: `bind` is a static function in the loaded library; the
+            // table is process-lifetime per `build_table`'s contract.
+            match unsafe { (desc.bind)(table) } {
+                BIND_OK => {
+                    bound.insert(import, table as usize);
+                    BIND_OK
+                }
+                BIND_ERR_ALREADY_BOUND if bound.get(&import) == Some(&(table as usize)) => BIND_OK,
+                status => status,
+            }
+        };
         if status != BIND_OK {
             return Err(LoadError::HostBindFailed {
                 interface: expected_name.to_string(),
