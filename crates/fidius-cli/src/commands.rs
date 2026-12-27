@@ -368,7 +368,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
     let first = &plugins[0];
     let loaded = host.load(&first.name)?;
     let handle = PluginHandle::from_loaded(loaded);
-    let _client = {client_name}::from_handle(handle);
+    let _client = {client_name}::from_handle(handle)?;
 
     // TODO: call methods on _client, e.g.:
     //   let result = _client.process(&"hello".to_string())?;

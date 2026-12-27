@@ -84,12 +84,15 @@ Each `PluginRegistry` is constructed once per dylib by `build_registry()` and ca
 | 128 | 4 | `async_method_count` | `u32` | Number of entries in `async_methods`. Zero when null. |
 | 132 | 4 | _(padding)_ | | Alignment padding before pointer. |
 | 136 | 8 | `async_drop` | `Option<unsafe extern "C" fn(*mut c_void)>` | The host's last use of an async call handle. Cancels the call if it still runs. `None` when the interface has no async method. Added after 0.5.10. |
+| 144 | 8 | `method_ids` | `*const u64` | Array of `method_count` identifiers, one for each vtable slot: the FNV-1a hash of the signature string of the method, optional or not. Added after 0.6.1. |
 
 ### Additive layout evolution
 
 Fields added in later releases appear at offsets >= the current `descriptor_size`. Plugins built against an older release report a smaller `descriptor_size`, and host reads for newer fields must check `descriptor_size` before trusting the offset. See [ADR-0002] for the full discipline.
 
 The three async fields (`async_methods`, `async_method_count`, `async_drop`) are such fields. They grew the descriptor from 120 to 144 bytes. They shipped in fidius 0.6.0, a minor release, so `ABI_VERSION` also moved from 500 to 600 and a 0.5.x plugin does not load. Within the 0.6 line, read the fields only through `async_methods()` and `async_drop_fn()`, which check `descriptor_size`, so a later minor release can add fields after them.
+
+`method_ids` is also such a field. It grew the descriptor from 144 to 152 bytes. Read it only through `method_ids()`. A plugin from fidius 0.6.1 has none. See [Interface evolution](../../explanation/interface-evolution/) for its use.
 
 ### PluginDescriptor Helper Methods
 
@@ -103,6 +106,7 @@ The three async fields (`async_methods`, `async_method_count`, `async_drop`) are
 | `has_capability(bit: u32)` | `bool` | Returns `true` if the given capability bit is set. |
 | `async_methods()` (unsafe) | `&[AsyncMethodEntry]` | The async entry points. Empty when `descriptor_size` ends before the async fields, when `async_methods` is null, or when the count is 0. |
 | `async_drop_fn()` | `Option<unsafe extern "C" fn(*mut c_void)>` | The async drop function. `None` when `descriptor_size` ends before `async_drop`. |
+| `method_ids()` (unsafe) | `Option<&[u64]>` | The identifier of the method in each vtable slot. `None` when `descriptor_size` ends before `method_ids`. |
 
 ---
 
@@ -401,7 +405,7 @@ name:arg_type_1,arg_type_2->return_type
 - **Deterministic:** Same trait definition always produces the same hash.
 - **Order-independent:** Method declaration order does not affect the hash (signatures are sorted).
 - **Case-sensitive:** `String` and `string` produce different hashes.
-- **Optional-method-stable:** Adding optional methods does not change the hash.
+- **Optional-method-stable:** Adding optional methods does not change the hash. For a native plugin, `method_ids` covers the order and the optional methods.
 
 ---
 

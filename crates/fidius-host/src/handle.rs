@@ -160,6 +160,59 @@ impl PluginHandle {
         }
     }
 
+    /// Check that the plugin has the interface `expected`, with each method where
+    /// the host calls it (FIDIUS-T-0243). The typed client does this. Do it
+    /// yourself before a call by index:
+    ///
+    /// ```ignore
+    /// handle.check_interface(&my_api::__fidius_MyTrait::MyTrait_LAYOUT)?;
+    /// ```
+    ///
+    /// It compares the name of the interface and its hash, and for a native
+    /// plugin the place of each method. Python and WASM plugins find methods by
+    /// name. One side can have more optional methods at the end. A native plugin
+    /// from fidius 0.6.1 or earlier does not say where its methods are: this
+    /// checks its name and hash only.
+    ///
+    /// # Errors
+    ///
+    /// [`LoadError::InterfaceNameMismatch`], [`LoadError::InterfaceHashMismatch`]
+    /// or [`LoadError::MethodMoved`].
+    pub fn check_interface(
+        &self,
+        expected: &fidius_core::descriptor::InterfaceLayout,
+    ) -> Result<(), LoadError> {
+        let info = self.info();
+        if info.interface_name != expected.name {
+            return Err(LoadError::InterfaceNameMismatch {
+                plugin: info.name.clone(),
+                got: info.interface_name.clone(),
+                expected: expected.name.to_string(),
+            });
+        }
+        if info.interface_hash != expected.hash {
+            return Err(LoadError::InterfaceHashMismatch {
+                got: info.interface_hash,
+                expected: expected.hash,
+            });
+        }
+        let ids = match &self.backend {
+            Backend::Cdylib(e) => e.method_ids(),
+            #[cfg(feature = "python")]
+            Backend::Python(_) => None,
+            #[cfg(feature = "wasm")]
+            Backend::Wasm(_) => None,
+        };
+        match ids.and_then(|ids| expected.first_moved(ids)) {
+            Some((index, method)) => Err(LoadError::MethodMoved {
+                plugin: info.name.clone(),
+                method: method.to_string(),
+                index,
+            }),
+            None => Ok(()),
+        }
+    }
+
     /// Call a plugin method by vtable index.
     ///
     /// Serializes the input with the backend's native wire (cdylib → bincode;

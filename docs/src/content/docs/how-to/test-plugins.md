@@ -112,7 +112,7 @@ fn loads_and_calls_plugin() {
 
     let loaded = host.load("MyPlugin").unwrap();
     let handle = PluginHandle::from_loaded(loaded);
-    let client = MyTraitClient::from_handle(handle);
+    let client = MyTraitClient::from_handle(handle).expect("the plugin has this interface");
 
     let out = client.process(&"hello".to_string()).unwrap();
     assert_eq!(out, "processed: hello");

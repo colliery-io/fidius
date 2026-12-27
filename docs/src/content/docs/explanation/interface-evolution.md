@@ -11,15 +11,15 @@ a plugin interface without breaking existing plugins.
 
 A host application loads plugin dylibs compiled at different times, possibly
 by different authors. If the interface has changed between when a plugin was
-compiled and when the host tries to load it, calling a vtable function pointer
-with the wrong signature is undefined behavior. Fidius needs to reject
-incompatible plugins before any code runs.
+compiled and when the host tries to load it, a call can run another method, or
+read its arguments as other types. Fidius must refuse such a plugin before the
+host calls it.
 
 ## Why Interface Hashing Works
 
 Fidius computes a 64-bit FNV-1a hash from the required method signatures of
 the interface trait. This hash is embedded in the `PluginDescriptor` at compile
-time and checked by the host at load time.
+time. The host checks it when it makes the typed client.
 
 ### How the Hash Is Computed
 
@@ -64,11 +64,12 @@ FNV-1a was chosen for three properties:
 
 ### Why Sorting Matters
 
-Method declaration order in the trait does not affect the hash. This is
-deliberate: reordering methods in the trait definition is not a breaking change
-because the vtable uses declaration order (which is fixed once published).
-Sorting ensures the hash reflects *what* methods exist, not *where* they appear
-in source code.
+Method declaration order in the trait does not affect the hash. Python and WASM
+plugins find methods by name, so for them the order does not matter. The hash
+says *what* methods exist, not *where* they are.
+
+For a native plugin the place matters: the host calls a method by its vtable
+slot, and the slots are in declaration order. The next section is about that.
 
 ### Why Only Required Methods
 
@@ -77,6 +78,29 @@ Their presence or absence is tracked by the capability bitfield instead. This
 separation is essential: if optional methods affected the hash, adding a new
 optional method would break all existing plugins even though they remain
 perfectly usable.
+
+## The Place of Each Method
+
+A native plugin also carries `method_ids`: for each vtable slot, the hash of the
+signature of its method, optional or not. The interface crate has the same list,
+in the constant `{Trait}_LAYOUT`. The typed client compares the two, slot by slot:
+
+- Each slot that both have must hold the same method. If not, `from_handle`
+  gives `LoadError::MethodMoved`, which names the method.
+- One of them can have more slots at the end. These are optional methods that the
+  other one does not know.
+
+So put a new optional method at the **end** of the trait. Then old plugins work in
+a new host, and new plugins work in an old host.
+
+A host that calls methods by index does the same check itself:
+
+```rust
+handle.check_interface(&my_api::__fidius_ImageFilter::ImageFilter_LAYOUT)?;
+```
+
+A plugin from fidius 0.6.1 or earlier has no `method_ids`. For such a plugin
+only the name of the interface and the hash are checked.
 
 ## The Capability Bitfield
 
@@ -150,12 +174,14 @@ are 0.
 
 | Change | Breaking? | Detection mechanism | Action required |
 |--------|-----------|---------------------|-----------------|
-| Add optional method | No | Capability bit unset in old plugins | Host checks bit before calling |
-| Remove optional method | **Yes** | Undetected — vtable layout changes silently | Never remove; deprecate instead |
+| Add optional method at the end | No | Capability bit unset in old plugins | Host checks bit before calling |
+| Add optional method between others | **Yes**, for native plugins | `MethodMoved` from the typed client | Put it at the end |
+| Remove or change optional method | **Yes**, for native plugins | `MethodMoved` from the typed client, except for the last method when it is removed | Never remove or change; deprecate and add a new one |
+| Change a record or an enum that a method uses | **Yes** | **Undetected**: the hash has the name of the type, not its fields. A native plugin reads wrong values with no error | Never change it; add a new type and a new method |
 | Add required method | **Yes** | `interface_hash` changes | Recompile all plugins |
 | Remove required method | **Yes** | `interface_hash` changes | Recompile all plugins |
 | Change required method signature | **Yes** | `interface_hash` changes | Recompile all plugins |
-| Reorder methods in source | **Yes** | `interface_hash` unchanged (hash is order-independent), but vtable indices follow declaration order -- so reordering silently changes which function pointer each index maps to | Avoid; treat as breaking |
+| Reorder methods in source | **Yes**, for native plugins | `MethodMoved` from the typed client. `interface_hash` does not change | Recompile native plugins |
 | Change buffer strategy | **Yes** | `buffer_strategy` mismatch at load | Recompile all plugins |
 | Bump `version` attribute | No | Informational; host can check if desired | Update interface crate |
 | Add/change/remove `#[method_meta]` or `#[trait_meta]` | No | Metadata is a host-readable side channel; does **not** participate in `interface_hash` | None — metadata changes are always backward-compatible at the ABI level |
@@ -165,7 +191,7 @@ are 0.
 Optional methods are *additive* (they only add capability, never remove
 existing behavior) and *free* (they do not affect the interface hash, so
 existing plugins continue to load). This is the primary mechanism for evolving
-an interface without a breaking change.
+an interface without a breaking change. A new one goes at the end of the trait.
 
 ## interface_version vs interface_hash
 
@@ -197,8 +223,8 @@ realize were breaking. For example:
 
 ### Typical Workflow
 
-1. Add an optional method with `#[optional(since = N)]` where N is the current
-   version. This is non-breaking; no version bump needed.
+1. Add an optional method at the end of the trait, with `#[optional(since = N)]`
+   where N is the current version. This is non-breaking; no version bump needed.
 2. When you must add a required method or change an existing one, bump the
    version number and communicate the break to plugin authors.
 3. The hash will automatically reject plugins compiled against the old
@@ -221,10 +247,15 @@ validate_against_interface(plugin, expected_hash, expected_strategy)
   │     reject if plugin.interface_hash != expected_hash
   └─ if expected_strategy is set:
         reject if plugin.buffer_strategy != expected_strategy
+
+{Trait}Client::from_handle(handle)   (or handle.check_interface(&{Trait}_LAYOUT))
+  ├─ reject if the name of the interface is different
+  ├─ reject if interface_hash is different
+  └─ native plugin: reject if a method is in another slot
 ```
 
-Both interface-level checks are optional — the host configures which ones
-to enforce via the `PluginHostBuilder`. `abi_version` and magic-bytes
+The checks of `validate_against_interface()` are optional: the host sets them on
+the `PluginHostBuilder`. The typed client always does its checks. `abi_version` and magic-bytes
 checks are always enforced. `ABI_VERSION` itself is derived from the
 `fidius-core` crate version per ADR-0002 (pre-1.0: `MAJOR*10000 + MINOR*100`;
 post-1.0: `MAJOR*10000`), so ABI compatibility tracks the release process.

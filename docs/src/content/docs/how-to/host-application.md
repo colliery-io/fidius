@@ -30,7 +30,7 @@ let host = PluginHost::builder()
 let plugin = host.load("BasicCalculator")?;
 let handle = PluginHandle::from_loaded(plugin);
 
-let client = CalculatorClient::from_handle(handle);
+let client = CalculatorClient::from_handle(handle)?;
 let sum = client.add_direct(&3, &7)?;
 ```
 
@@ -52,7 +52,7 @@ once, and the typed client works the same:
 let handle = host.load_wasm("my-package", &MyTrait_WASM_DESCRIPTOR)?;
 // or Python, with the feature `python` of `fidius-host`
 // let handle = host.load_python("my-package", &MyTrait_PYTHON_DESCRIPTOR)?;
-let client = MyTraitClient::from_handle(handle);
+let client = MyTraitClient::from_handle(handle)?;
 ```
 
 To refuse plugins with no trusted signature, add `.require_signature(true)` and

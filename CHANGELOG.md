@@ -12,6 +12,14 @@
   plugin. Delete the call. To refuse unsigned plugins, use
   `require_signature(true)` with `trusted_keys`.
 
+### Changed
+
+- `<Trait>Client::from_handle` gives a `Result<Self, LoadError>` (FIDIUS-T-0243).
+  Add a `?`. It refuses a plugin that does not have the interface of the client,
+  see Fixed.
+- `LoadError` has two new variants, `InterfaceNameMismatch` and `MethodMoved`. A
+  `match` with no `_` arm needs them.
+
 ### Added
 
 - A native or WASM plugin can leave out an `#[optional]` method of the interface
@@ -28,6 +36,13 @@
 
 ### Fixed
 
+- **A host could call the wrong method of a native plugin** (FIDIUS-T-0243). The
+  typed client did not check the plugin. With a plugin of another interface, or
+  one built before the methods of the trait moved, a call ran another method,
+  with no error. `from_handle` and `in_process` now refuse such a plugin. A host
+  that calls by index can do the check with `PluginHandle::check_interface`.
+  Moved methods are found only in plugins that you build with this release.
+  Put a new optional method at the end of the trait: old plugins then still work.
 - **A native plugin could run the wrong method** (FIDIUS-T-0240). When the
   methods of a `#[plugin_impl]` block were in another order than in the trait, a
   call of one method ran another one, with no error. The order does not matter

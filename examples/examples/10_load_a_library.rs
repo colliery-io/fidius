@@ -27,7 +27,7 @@ fn load_and_call(plugins: &Path) -> Result<i64, Box<dyn Error>> {
     let plugin = host.load("BasicCalculator")?;
     let handle = PluginHandle::from_loaded(plugin);
 
-    let client = CalculatorClient::from_handle(handle);
+    let client = CalculatorClient::from_handle(handle)?;
     let sum = client.add_direct(&3, &7)?;
     // docs: end
     Ok(sum)

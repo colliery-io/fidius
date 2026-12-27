@@ -478,6 +478,7 @@ fn generate_descriptor_builder(ir: &InterfaceIR) -> TokenStream {
     let hash_name = format_ident!("{}_INTERFACE_HASH", trait_name);
     let version_name = format_ident!("{}_INTERFACE_VERSION", trait_name);
     let strategy_name = format_ident!("{}_BUFFER_STRATEGY", trait_name);
+    let ids_name = format_ident!("{}_METHOD_IDS", trait_name);
     let interface_name_str = trait_name.to_string();
     let interface_name_cstr_ident = format_ident!("__FIDIUS_INTERFACE_NAME_{}", trait_name);
 
@@ -547,6 +548,7 @@ fn generate_descriptor_builder(ir: &InterfaceIR) -> TokenStream {
                 async_methods,
                 async_method_count,
                 async_drop,
+                method_ids: #ids_name.as_ptr(),
             }
         }
     }
@@ -571,7 +573,30 @@ fn generate_method_indices(ir: &InterfaceIR) -> TokenStream {
     let count = ir.methods.len() as u32;
     // Not `METHOD_COUNT`: that is the index of a method with the name `count`.
     let count_name = format_ident!("{}_METHOD_COUNT", ir.trait_name);
+
+    // What a host checks a plugin against (FIDIUS-T-0243).
+    let crate_path = &ir.attrs.crate_path;
+    let hash_name = format_ident!("{}_INTERFACE_HASH", ir.trait_name);
+    let ids_name = format_ident!("{}_METHOD_IDS", ir.trait_name);
+    let layout_name = format_ident!("{}_LAYOUT", ir.trait_name);
+    let trait_name = ir.trait_name.to_string();
+    let names: Vec<String> = ir.methods.iter().map(|m| m.name.to_string()).collect();
+    let ids: Vec<u64> = ir
+        .methods
+        .iter()
+        .map(|m| fidius_core::hash::fnv1a(m.signature_string.as_bytes()))
+        .collect();
+    let len = ids.len();
     quote! {
+        /// The identifier of each method, in the order of the vtable.
+        pub static #ids_name: [u64; #len] = [#(#ids),*];
+        /// This interface, for `PluginHandle::check_interface`.
+        pub static #layout_name: #crate_path::descriptor::InterfaceLayout =
+            #crate_path::descriptor::InterfaceLayout {
+                name: #trait_name,
+                hash: #hash_name,
+                methods: &[#((#names, #ids)),*],
+            };
         #(#indices)*
         /// The number of methods of the interface, with the optional ones.
         pub const #count_name: u32 = #count;
@@ -595,7 +620,7 @@ fn generate_client(ir: &InterfaceIR) -> TokenStream {
     let client_name = format_ident!("{}Client", trait_name);
     let crate_path = &ir.attrs.crate_path;
     let companion_mod = format_ident!("__fidius_{}", trait_name);
-    let hash_name = format_ident!("{}_INTERFACE_HASH", trait_name);
+    let layout_name = format_ident!("{}_LAYOUT", trait_name);
 
     let methods: Vec<TokenStream> = ir
         .methods
@@ -744,8 +769,15 @@ fn generate_client(ir: &InterfaceIR) -> TokenStream {
         #[cfg(feature = "host")]
         impl #client_name {
             /// Create a client from a loaded plugin handle.
-            pub fn from_handle(handle: #crate_path::PluginHandle) -> Self {
-                Self { handle }
+            ///
+            /// It fails when the plugin does not have this interface, or has its
+            /// methods in other places: a call would run another method. See
+            /// `PluginHandle::check_interface`.
+            pub fn from_handle(
+                handle: #crate_path::PluginHandle,
+            ) -> ::std::result::Result<Self, #crate_path::LoadError> {
+                handle.check_interface(&#companion_mod::#layout_name)?;
+                Ok(Self { handle })
             }
 
             /// Construct a client that calls a plugin linked into the current
@@ -757,20 +789,11 @@ fn generate_client(ir: &InterfaceIR) -> TokenStream {
             /// (e.g., `BasicCalculator`).
             ///
             /// Returns `LoadError::PluginNotFound` if no descriptor with that
-            /// name is in the inventory, or `LoadError::InterfaceHashMismatch`
-            /// if the plugin was built against a different version of the
-            /// interface.
+            /// name is in the inventory, or the errors of [`Self::from_handle`].
             pub fn in_process(plugin_name: &str) -> ::std::result::Result<Self, #crate_path::LoadError> {
                 let desc = #crate_path::PluginHandle::find_in_process_descriptor(plugin_name)?;
-                let expected_hash = #companion_mod::#hash_name;
-                if desc.interface_hash != expected_hash {
-                    return Err(#crate_path::LoadError::InterfaceHashMismatch {
-                        got: desc.interface_hash,
-                        expected: expected_hash,
-                    });
-                }
                 let handle = #crate_path::PluginHandle::from_descriptor(desc)?;
-                Ok(Self::from_handle(handle))
+                Self::from_handle(handle)
             }
 
             /// Access the underlying handle for raw method calls or metadata.

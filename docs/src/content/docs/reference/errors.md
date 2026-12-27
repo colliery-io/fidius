@@ -24,6 +24,8 @@ pub enum LoadError {
     IncompatibleRegistryVersion { got: u32, expected: u32 },
     IncompatibleAbiVersion { got: u32, expected: u32 },
     InterfaceHashMismatch { got: u64, expected: u64 },
+    InterfaceNameMismatch { plugin: String, got: String, expected: String },
+    MethodMoved { plugin: String, method: String, index: usize },
     BufferStrategyMismatch { got: u8, expected: u8 },
     ArchitectureMismatch { expected: String, got: String },
     SignatureInvalid { path: String },
@@ -105,9 +107,33 @@ interface hash mismatch: got {got:#x}, expected {expected:#x}
 
 | | |
 |---|---|
-| **Trigger** | The plugin's `interface_hash` does not match the expected hash set on `PluginHostBuilder::interface_hash()`. The plugin was compiled against a different version of the interface trait (method signatures changed). |
+| **Trigger** | The plugin's `interface_hash` does not match the hash of the interface that the host uses. `{Trait}Client::from_handle()`, `PluginHandle::check_interface()` and the Python and WASM loads compare it. `PluginHost::load()` compares it when `PluginHostBuilder::interface_hash()` is set. The plugin was compiled against a different version of the interface trait (method signatures changed). |
 | **Fields** | `got: u64`, `expected: u64` (displayed as hex). |
 | **Resolution** | Rebuild the plugin against the current version of the interface crate. Only changes to required method signatures affect the hash. |
+
+#### `InterfaceNameMismatch`
+
+```
+plugin '{plugin}' is of the interface '{got}', and the host expects '{expected}'
+```
+
+| | |
+|---|---|
+| **Trigger** | `{Trait}Client::from_handle()` or `PluginHandle::check_interface()` got a plugin of another trait. |
+| **Fields** | `plugin: String`, `got: String`, `expected: String`. |
+| **Resolution** | Load a plugin of the expected interface, or use the client of the other one. |
+
+#### `MethodMoved`
+
+```
+plugin '{plugin}' does not have '{method}' as method {index} of its interface: the methods moved, or an optional one changed, after it was built. Build the plugin again
+```
+
+| | |
+|---|---|
+| **Trigger** | A native plugin has the right required methods, but not in the same places. An optional method was added between other methods, removed or changed, or the methods changed their order. A call would run another method. `{Trait}Client::from_handle()` and `PluginHandle::check_interface()` compare the places. |
+| **Fields** | `plugin: String`, `method: String` (the method that the host expects), `index: usize` (its vtable slot). |
+| **Resolution** | Build the plugin again with the current interface crate. To keep old plugins, put new optional methods at the end of the trait. |
 
 #### `BufferStrategyMismatch`
 

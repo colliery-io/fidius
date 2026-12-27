@@ -75,7 +75,8 @@ fn text(s: &str) -> String {
 fn a_plugin_with_the_optional_methods_can_be_called() {
     let tmp = tempfile::TempDir::new().unwrap();
     let body = format!("{REQUIRED}{WHISPER}{REPEAT}");
-    let client = SpeakerClient::from_handle(load(tmp.path(), "speaker_all", &body).unwrap());
+    let client =
+        SpeakerClient::from_handle(load(tmp.path(), "speaker_all", &body).unwrap()).unwrap();
 
     assert_eq!(client.handle().info().capabilities, 0b11);
     assert_eq!(client.whisper(&text("Hey")).unwrap(), "hey");
@@ -88,7 +89,8 @@ fn a_plugin_without_the_optional_methods_loads() {
     let tmp = tempfile::TempDir::new().unwrap();
     let client = SpeakerClient::from_handle(
         load(tmp.path(), "speaker_v1", REQUIRED).expect("a plugin from before the methods loads"),
-    );
+    )
+    .unwrap();
 
     assert_eq!(client.handle().info().capabilities, 0);
     assert_eq!(client.say(&text("Hey")).unwrap(), "Hey");
@@ -105,7 +107,8 @@ fn a_plugin_without_the_optional_methods_loads() {
 fn each_optional_method_has_its_own_bit() {
     let tmp = tempfile::TempDir::new().unwrap();
     let body = format!("{REQUIRED}{REPEAT}");
-    let client = SpeakerClient::from_handle(load(tmp.path(), "speaker_repeat", &body).unwrap());
+    let client =
+        SpeakerClient::from_handle(load(tmp.path(), "speaker_repeat", &body).unwrap()).unwrap();
 
     assert_eq!(client.handle().info().capabilities, 0b10);
     assert_eq!(client.repeat(&text("ab"), &2).unwrap(), "abab");
@@ -140,7 +143,7 @@ def __fidius_configure__(config):
         .unwrap()
         .load_python_configured("speaker_conf", &Speaker_PYTHON_DESCRIPTOR, &"!")
         .unwrap();
-    let client = SpeakerClient::from_handle(handle);
+    let client = SpeakerClient::from_handle(handle).unwrap();
 
     assert_eq!(client.handle().info().capabilities, 0b01);
     assert_eq!(client.whisper(&text("Hey")).unwrap(), "hey!");
@@ -161,7 +164,8 @@ fn a_plugin_without_a_required_method_does_not_load() {
 async fn the_async_client_calls_optional_methods() {
     let tmp = tempfile::TempDir::new().unwrap();
     let body = format!("{REQUIRED}{WHISPER}");
-    let client = SpeakerClient::from_handle(load(tmp.path(), "speaker_async", &body).unwrap());
+    let client =
+        SpeakerClient::from_handle(load(tmp.path(), "speaker_async", &body).unwrap()).unwrap();
 
     assert_eq!(client.whisper_async(&text("Hey")).await.unwrap(), "hey");
     assert!(matches!(
