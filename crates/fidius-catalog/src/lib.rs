@@ -1,0 +1,47 @@
+// Copyright 2026 Colliery, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The storage of the fidius plugin catalog. It has two parts, and each one
+//! has its own trait:
+//!
+//! - [`CatalogIndex`]: which packages and versions exist, and which version is
+//!   active.
+//! - [`BlobStore`]: the bytes, by their digest. It works with no index, so a
+//!   host can use it alone.
+//!
+//! [`FileIndex`] and [`FileBlobStore`] keep them in local folders. A host can
+//! write its own backend and test it with the suite in `testing` (feature
+//! `testing`).
+//!
+//! Storage is not trusted: a backend moves bytes, and it does not decide what
+//! may run.
+//!
+//! The traits are async. The file backend needs a tokio runtime.
+
+mod digest;
+mod entry;
+mod error;
+mod file;
+mod name;
+mod record;
+mod storage;
+#[cfg(feature = "testing")]
+pub mod testing;
+
+pub use digest::Digest;
+pub use entry::{BlobRef, Build, Entry, Listed, Manifest, PackageId};
+pub use error::CatalogError;
+pub use file::{FileBlobStore, FileIndex};
+pub use name::{Name, PluginRef};
+pub use storage::{BlobStore, CatalogIndex, Published};

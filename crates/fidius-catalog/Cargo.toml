@@ -1,0 +1,30 @@
+[package]
+name = "fidius-catalog"
+version = "0.6.1"
+edition = "2021"
+description = "The plugin catalog of Fidius: storage for published plugins"
+license = "Apache-2.0"
+repository = "https://github.com/colliery-io/fidius"
+
+[features]
+# The test suite that each storage backend must pass (`fidius_catalog::testing`).
+# For the tests of a host that writes its own backend.
+testing = ["tokio/time"]
+
+[dependencies]
+fidius-core = { path = "../fidius-core", version = "0.6.1" }
+async-trait = { workspace = true }
+# In the signatures of `BlobStore`.
+bytes = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+# Blocking file work runs on the blocking threads of the host's runtime.
+tokio = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+fidius-catalog = { path = ".", features = ["testing"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+toml = { workspace = true }

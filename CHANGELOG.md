@@ -26,6 +26,10 @@
 - The trait `TypedClient` (FIDIUS-T-0229). `#[plugin_interface]` implements it
   for each generated client. It gives the interface of the client, and makes
   the client from a `PluginHandle`.
+- The crate `fidius-catalog`, the first part of the plugin catalog
+  (FIDIUS-T-0230): names, entries, the storage traits `CatalogIndex` and
+  `BlobStore`, a backend in local folders, and a test suite for a backend that
+  a host writes (feature `testing`).
 - `fidius_python::load_python_plugin_exact`.
 - `fidius_core::package::prepare_package`, the step that adds the Python
   dependencies, to call before a sign. Also `is_signed` and `PackChange`.
