@@ -2,6 +2,31 @@
 
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Optional methods of Python and WASM plugins (FIDIUS-T-0227). The typed
+  client gave `NotImplemented` for each optional method of such a plugin,
+  also when the plugin had it. The loaders now find which optional methods a
+  plugin has, and `PluginInfo::capabilities` has their bits.
+- A Python plugin without an optional method of the interface now loads. The
+  loader refused it before.
+- `fidius python-stub` no longer puts optional methods in the interface hash.
+  A stub of an interface with an optional method had a hash that no host
+  accepted. Generate such a stub again.
+
+### Compatibility
+
+The native ABI and the interface hashes do not change. Rust API changes:
+
+- `PythonMethodDesc` and `WasmMethodDesc` have a new field, `optional`. Code
+  that builds one with a struct literal (not through the macros) must add it.
+- New variant `PythonCallError::NotImplemented`. A `match` that lists every
+  variant does not compile.
+- New: `descriptor::capability_bits` and `descriptor::capability_bit` in
+  `fidius-guest`, and `PythonPluginHandle::capabilities`.
+
 ## 0.6.1 — extra CA roots for wasi:http (FIDIUS-T-0221)
 
 A host can trust a private CA for the outbound HTTPS (`wasi:http`) of its

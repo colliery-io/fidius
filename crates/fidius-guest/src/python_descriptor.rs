@@ -17,8 +17,8 @@
 //! The cdylib path doesn't need any of this: the dylib carries its own
 //! `PluginRegistry` + vtable that the host introspects at load time. A
 //! Python plugin doesn't have a vtable; the host needs an out-of-band hint
-//! about which method names exist on the trait, in what order, and with
-//! which wire mode. The `#[plugin_interface]` macro emits a
+//! about which method names exist on the trait, in what order, with which
+//! wire mode, and which are optional. The `#[plugin_interface]` macro emits a
 //! `PythonInterfaceDescriptor` const into its companion module to provide
 //! exactly that.
 //!
@@ -51,4 +51,7 @@ pub struct PythonMethodDesc {
     /// `call_method_raw` (raw bytes both sides) or `call_method` (typed
     /// args via JSON conversion).
     pub wire_raw: bool,
+    /// Whether the method is `#[optional]` in the interface. A plugin without
+    /// it still loads, and its capability bit is not set (FIDIUS-T-0227).
+    pub optional: bool,
 }

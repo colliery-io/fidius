@@ -44,6 +44,9 @@ struct MethodSpec {
     /// `#[wire(raw)]` opt-in. Forces argument and return to bytes regardless
     /// of the underlying Rust signature.
     wire_raw: bool,
+    /// `#[optional(...)]`: not in the interface hash, and the plugin can leave
+    /// it out.
+    optional: bool,
     /// Doc comment lines (without leading `///`).
     docs: Vec<String>,
 }
@@ -203,6 +206,7 @@ fn method_to_spec(method: &TraitItemFn) -> Result<MethodSpec> {
         return_type_string,
         return_py_type,
         wire_raw,
+        optional: method.attrs.iter().any(|a| a.path().is_ident("optional")),
         docs,
     })
 }
@@ -320,8 +324,10 @@ fn is_u8(ty: &Type) -> bool {
 }
 
 fn render_python_stub(trait_name: &str, methods: &[MethodSpec]) -> String {
+    // As the macro does: only required methods are in the interface hash.
     let signatures: Vec<String> = methods
         .iter()
+        .filter(|m| !m.optional)
         .map(|m| {
             fidius_core::hash::signature_string(
                 &m.name,
@@ -337,11 +343,6 @@ fn render_python_stub(trait_name: &str, methods: &[MethodSpec]) -> String {
         })
         .collect();
     let sig_refs: Vec<&str> = signatures.iter().map(|s| s.as_str()).collect();
-    // Match the macro's `generate_constants` behaviour: only required methods
-    // contribute to the hash. The proc macro filters by `is_required()`; we
-    // don't yet model `#[optional]` on the stub side because Python plugins
-    // typically implement the full interface — if we ever support optional
-    // method declarations in stubs we'll filter here too.
     let hash = fidius_core::hash::interface_hash(&sig_refs);
 
     let any_unsupported = methods.iter().any(|m| {
@@ -376,6 +377,11 @@ fn render_python_stub(trait_name: &str, methods: &[MethodSpec]) -> String {
         }
         if m.wire_raw {
             out.push_str("# (raw-wire method: bytes in / bytes out, no bincode)\n");
+        }
+        if m.optional {
+            out.push_str(
+                "# (optional method: delete this function if the plugin does not have it)\n",
+            );
         }
         out.push_str("@method\n");
         out.push_str(&format!("def {}(", m.name));
@@ -506,6 +512,39 @@ mod tests {
             stub.contains(&format!("__interface_hash__ = {expected:#018x}")),
             "stub does not contain expected hash {expected:#018x}\n--- stub ---\n{stub}"
         );
+    }
+
+    #[test]
+    fn optional_methods_are_not_in_the_stub_hash() {
+        let v1 = r#"
+            #[plugin_interface(version = 1, buffer = PluginAllocated)]
+            pub trait Speaker: Send + Sync {
+                fn say(&self, text: String) -> String;
+            }
+        "#;
+        let v2 = r#"
+            #[plugin_interface(version = 2, buffer = PluginAllocated)]
+            pub trait Speaker: Send + Sync {
+                fn say(&self, text: String) -> String;
+                #[optional(since = 2)]
+                fn whisper(&self, text: String) -> String;
+            }
+        "#;
+        let stub = |src| {
+            let (name, methods) = parse_methods(src);
+            render_python_stub(&name, &methods)
+        };
+        let hash_line = |stub: &str| {
+            stub.lines()
+                .find(|l| l.starts_with("__interface_hash__"))
+                .unwrap()
+                .to_string()
+        };
+        let (v1, v2) = (stub(v1), stub(v2));
+        assert_eq!(hash_line(&v1), hash_line(&v2));
+        assert!(v2.contains("# (optional method: delete this function"));
+        assert!(v2.contains("def whisper(text: str) -> str:"));
+        assert!(!v1.contains("# (optional method"));
     }
 
     #[test]
