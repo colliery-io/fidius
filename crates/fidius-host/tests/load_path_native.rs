@@ -15,17 +15,12 @@
 //! `PluginHost::load_path` for native libraries (FIDIUS-T-0228).
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
 
 use fidius_core::python_descriptor::PythonInterfaceDescriptor;
 use fidius_core::wasm_descriptor::WasmInterfaceDescriptor;
-use fidius_core::PluginError;
-use fidius_host::{
-    HostFunctions, LoadError, LoadOptions, PluginHandle, PluginHost, PluginInterface,
-};
+use fidius_host::{LoadError, LoadOptions, PluginHandle, PluginHost, PluginInterface};
 use fidius_test::{dylib_fixture, DylibFixture};
 use serde::Serialize;
-use test_plugin_hostcall::{TestHost, TestHostBinding};
 
 fn calculator() -> PluginInterface {
     use test_plugin_smoke::__fidius_Calculator as api;
@@ -41,11 +36,6 @@ fn greeter() -> PluginInterface {
         &api::Greeter_PYTHON_DESCRIPTOR,
         &api::Greeter_WASM_DESCRIPTOR,
     )
-}
-
-fn hooked() -> PluginInterface {
-    use test_plugin_hostcall::__fidius_Hooked as api;
-    PluginInterface::new(&api::Hooked_PYTHON_DESCRIPTOR, &api::Hooked_WASM_DESCRIPTOR)
 }
 
 fn fixture(name: &str) -> DylibFixture {
@@ -319,59 +309,6 @@ fn egress_is_refused() {
         ),
         "{e}"
     );
-}
-
-struct Values;
-impl TestHost for Values {
-    fn release_slot(&self, _: String) -> Result<(), PluginError> {
-        Ok(())
-    }
-    fn reclaim_slot(&self, _: String) -> Result<u32, PluginError> {
-        Ok(0)
-    }
-    fn get_value(&self, key: String) -> String {
-        format!("value-of-{key}")
-    }
-    fn panicky(&self) -> u32 {
-        0
-    }
-}
-
-/// The table is one for each library, so the whole test process shares it.
-fn functions() -> HostFunctions {
-    static FUNCTIONS: OnceLock<HostFunctions> = OnceLock::new();
-    *FUNCTIONS.get_or_init(|| TestHostBinding::functions(Arc::new(Values)))
-}
-
-fn load_hooked(functions: HostFunctions, key: &str) -> Result<PluginHandle, LoadError> {
-    host().load_path(
-        fixture("test-plugin-hostcall").dylib_path(),
-        Some("HookedPlugin"),
-        &hooked(),
-        LoadOptions::new().config(&key).bind(functions),
-    )
-}
-
-#[test]
-fn host_functions_are_bound_before_configure_and_can_be_shared() {
-    let a = load_hooked(functions(), "a").unwrap();
-    // The library is still loaded: a second instance with the same functions.
-    let b = load_hooked(functions(), "b").unwrap();
-    let a_seen: String = a.call_method(0, &()).unwrap();
-    let b_seen: String = b.call_method(0, &()).unwrap();
-    assert_eq!(
-        (a_seen.as_str(), b_seen.as_str()),
-        ("value-of-a", "value-of-b")
-    );
-
-    // Different functions: refused, not ignored.
-    let e = err(load_hooked(
-        TestHostBinding::functions(Arc::new(Values)),
-        "c",
-    ));
-    assert!(matches!(e, LoadError::HostBindFailed { .. }), "{e}");
-    let again: String = a.call_method(0, &()).unwrap();
-    assert_eq!(again, "value-of-a");
 }
 
 #[test]

@@ -17,16 +17,16 @@
 //! One process has one interpreter, so each test has its own module name.
 
 #![cfg(feature = "python")]
+#![allow(unexpected_cfgs)]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use fidius_core::PluginError;
 use fidius_host::{
-    LoadError, LoadOptions, PluginHandle, PluginHost, PluginInterface, PluginRuntimeKind,
+    HostFunctions, LoadError, LoadOptions, PluginHandle, PluginHost, PluginInterface,
+    PluginRuntimeKind,
 };
 use serde_json::json;
-use test_plugin_hostcall::{TestHost, TestHostBinding};
 use test_plugin_smoke::__fidius_BytePipe as pipe;
 
 fn interface() -> PluginInterface {
@@ -245,19 +245,16 @@ fn a_module_of_python_itself_is_refused() {
     assert!(e.contains("not from the package"), "{e}");
 }
 
+// Defined here: a test binary can link only one plugin fixture.
+#[fidius_macro::host_interface(version = 1, crate = "fidius_core")]
+pub trait ValueHost: Send + Sync {
+    fn get_value(&self, key: String) -> String;
+}
+
 struct Values;
-impl TestHost for Values {
-    fn release_slot(&self, _: String) -> Result<(), PluginError> {
-        Ok(())
-    }
-    fn reclaim_slot(&self, _: String) -> Result<u32, PluginError> {
-        Ok(0)
-    }
+impl ValueHost for Values {
     fn get_value(&self, key: String) -> String {
         key
-    }
-    fn panicky(&self) -> u32 {
-        0
     }
 }
 
@@ -265,7 +262,9 @@ impl TestHost for Values {
 fn options_that_python_does_not_support_are_refused() {
     let tmp = tempfile::TempDir::new().unwrap();
     let dir = stage(tmp.path(), "a", "lp_options", "plain");
-    let functions = TestHostBinding::functions(Arc::new(Values));
+    let table = __fidius_host_ValueHost::__fidius_build_host_table(Arc::new(Values));
+    // SAFETY: the generated table lives for the process.
+    let functions = unsafe { HostFunctions::from_table(table) };
     for (option, options) in [
         ("grants", LoadOptions::new().grants(["http"])),
         ("grants", LoadOptions::new().grants(Vec::<String>::new())),
