@@ -14,6 +14,11 @@
 
 ### Added
 
+- A native or WASM plugin can leave out an `#[optional]` method of the interface
+  that it builds against (FIDIUS-T-0240). It did not compile before.
+- `client_stream` in `fidius-core` and in the `fidius` facade, for WASM builds
+  (FIDIUS-T-0241). A WASM plugin on the facade can now have a method with a
+  `Stream` argument. It did not compile before.
 - The `fidius` facade exports `TlsRoots` and `TlsRootsError` (feature `wasm`),
   and `PluginLibrary` and the modules `package` and `signing` (feature `host`)
   (FIDIUS-T-0239). A host needs no direct dependency on `fidius-host` for them.
@@ -28,10 +33,8 @@
   call of one method ran another one, with no error. The order does not matter
   now. The fault is in the built library: compare the order in your plugins, and
   build again each one where it differs. Python and WASM plugins did not have it.
-- A native or WASM plugin can leave out an `#[optional]` method of the interface
-  that it builds against (FIDIUS-T-0240). It did not compile before.
-- A WASM plugin on the `fidius` facade can have a method with a `Stream` argument
-  (FIDIUS-T-0241). It did not compile before.
+- `fidius_build::emit_wit` leaves out a `#[derive(WitType)]` type that no method
+  uses. The plugin did not compile with one.
 - Optional methods of Python and WASM plugins (FIDIUS-T-0227). The typed
   client gave `NotImplemented` for each optional method of such a plugin,
   also when the plugin had it. The loaders now find which optional methods a
@@ -62,6 +65,8 @@ The native ABI and the interface hashes do not change. Rust API changes:
 
 - The generated `new_<trait>_vtable` function is gone. `<Trait>_VTableBuilder`
   takes its place, with one setter for each method. Only generated code used it.
+- `#[cfg]` on a method of a `#[plugin_impl]` block is an error. The macro cannot
+  know if the condition is true. Put it on the whole block.
 - An `#[optional]` method with no body has a default body now, which panics. Only
   a direct call of the trait method in Rust can reach it.
 - `PythonMethodDesc` and `WasmMethodDesc` have a new field, `optional`. Code

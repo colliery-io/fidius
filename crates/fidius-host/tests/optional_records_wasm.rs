@@ -29,11 +29,16 @@ pub struct Size {
     height: u32,
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct Factor {
+    by: u32,
+}
+
 #[fidius_macro::plugin_interface(version = 2, buffer = PluginAllocated, crate = "fidius_core")]
 pub trait Painter: Send + Sync {
     fn area(&self, size: Size) -> u32;
     #[optional(since = 2)]
-    fn scale(&self, size: Size, by: u32) -> Size;
+    fn scale(&self, size: Size, factor: Factor) -> Size;
     #[optional(since = 2)]
     fn label(&self, size: Size) -> String;
 }
@@ -78,6 +83,6 @@ fn a_component_with_a_record_can_leave_out_an_optional_method() {
     assert_eq!(area, 12);
     let label: String = handle.call_method(METHOD_LABEL, &(size(),)).unwrap();
     assert_eq!(label, "3x4");
-    let scaled: Result<Size, _> = handle.call_method(METHOD_SCALE, &(size(), 2u32));
+    let scaled: Result<Size, _> = handle.call_method(METHOD_SCALE, &(size(), Factor { by: 2 }));
     assert!(matches!(scaled, Err(CallError::NotImplemented { bit: 0 })));
 }

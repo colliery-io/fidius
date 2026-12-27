@@ -12,11 +12,17 @@ pub struct Size {
     pub height: u32,
 }
 
+/// Only `scale` uses this, so it must not be in the WIT.
+#[derive(WitType, Clone)]
+pub struct Factor {
+    pub by: u32,
+}
+
 #[plugin_interface(version = 2, buffer = PluginAllocated, crate = "fidius_guest")]
 pub trait Painter: Send + Sync {
     fn area(&self, size: Size) -> u32;
     #[optional(since = 2)]
-    fn scale(&self, size: Size, by: u32) -> Size;
+    fn scale(&self, size: Size, factor: Factor) -> Size;
     #[optional(since = 2)]
     fn label(&self, size: Size) -> String;
 }

@@ -24,6 +24,8 @@ pub trait Steps: Send + Sync {
     fn first(&self) -> String;
     fn second(&self) -> String;
     fn third(&self) -> String;
+    /// The macro has a constant for the count of the methods: no clash.
+    fn count(&self) -> String;
 }
 
 pub struct Shuffled;
@@ -32,6 +34,9 @@ pub struct Shuffled;
 impl Steps for Shuffled {
     fn third(&self) -> String {
         "third".into()
+    }
+    fn count(&self) -> String {
+        "count".into()
     }
     fn first(&self) -> String {
         "first".into()
@@ -45,12 +50,12 @@ fidius_core::fidius_plugin_registry!();
 
 #[test]
 fn each_index_calls_the_method_with_its_name() {
-    use __fidius_Steps::{METHOD_FIRST, METHOD_SECOND, METHOD_THIRD};
+    use __fidius_Steps::{METHOD_COUNT, METHOD_FIRST, METHOD_SECOND, METHOD_THIRD};
     let desc = PluginHandle::find_in_process_descriptor("Shuffled").unwrap();
     let handle = PluginHandle::from_descriptor(desc).unwrap();
     let call = |index| handle.call_method::<_, String>(index, &()).unwrap();
     assert_eq!(
-        [call(METHOD_FIRST), call(METHOD_SECOND), call(METHOD_THIRD)],
-        ["first", "second", "third"]
+        [METHOD_FIRST, METHOD_SECOND, METHOD_THIRD, METHOD_COUNT].map(call),
+        ["first", "second", "third", "count"]
     );
 }

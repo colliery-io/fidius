@@ -255,8 +255,12 @@ fidius::fidius_plugin_registry!();
 Build and run again. The host says that `multiply` is not supported.
 
 `#[plugin_interface]` gives an optional method a default body, so Rust does not
-require it. The host never calls that body. A required method that is missing is
-still a build error.
+require it. The host never calls that body, also when you write one yourself in
+the trait: a plugin either has the method or gives `NotImplemented`. A required
+method that is missing is still a build error.
+
+Put no `#[cfg]` on a method of a `#[plugin_impl]` block. Write one block for each
+configuration.
 
 ## Python and WASM plugins
 

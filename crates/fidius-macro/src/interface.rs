@@ -23,14 +23,13 @@ use syn::{ItemTrait, TraitItem};
 
 use crate::ir::{BufferStrategyAttr, InterfaceIR};
 
-/// Strip fidius-specific helper attributes (`#[optional]`, `#[method_meta]`,
-/// `#[trait_meta]`) from the trait and its methods so the emitted trait
-/// compiles as a plain Rust trait definition.
+/// The trait as plain Rust: without the fidius-specific helper attributes (`#[optional]`, `#[method_meta]`,
+/// `#[trait_meta]`, `#[wire]`), which the compiler does not know.
 ///
 /// An `#[optional]` method with no body gets one that panics, so that a plugin
 /// can leave the method out (FIDIUS-T-0240). A host never calls it: the vtable
 /// slot of the method is empty and its capability bit is not set.
-fn strip_optional_attrs(item: &ItemTrait) -> ItemTrait {
+fn plain_trait(item: &ItemTrait) -> ItemTrait {
     fn is_fidius_helper(attr: &syn::Attribute) -> bool {
         attr.path().is_ident("optional")
             || attr.path().is_ident("method_meta")
@@ -68,7 +67,7 @@ pub fn generate_interface(ir: &InterfaceIR) -> syn::Result<TokenStream> {
         BufferStrategyAttr::PluginAllocated | BufferStrategyAttr::Arena => {}
     }
 
-    let cleaned_trait = strip_optional_attrs(&ir.original_trait);
+    let cleaned_trait = plain_trait(&ir.original_trait);
     let vtable = generate_vtable(ir);
     let constants = generate_constants(ir);
     let descriptor_builder = generate_descriptor_builder(ir);
@@ -570,10 +569,12 @@ fn generate_method_indices(ir: &InterfaceIR) -> TokenStream {
         .collect();
 
     let count = ir.methods.len() as u32;
+    // Not `METHOD_COUNT`: that is the index of a method with the name `count`.
+    let count_name = format_ident!("{}_METHOD_COUNT", ir.trait_name);
     quote! {
         #(#indices)*
         /// The number of methods of the interface, with the optional ones.
-        pub const METHOD_COUNT: u32 = #count;
+        pub const #count_name: u32 = #count;
     }
 }
 

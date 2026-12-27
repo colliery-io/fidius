@@ -4,8 +4,8 @@
 // builds a plugin of `Speaker` with its optional methods; without the feature,
 // the plugin is of the older interface, from before they were added. The
 // `partial` feature leaves `whisper` out of the plugin of the new interface
-// (FIDIUS-T-0240). All have the same interface hash. The host side is `Speaker` in
-// `tests/test-plugin-smoke`.
+// (FIDIUS-T-0240). All have the same interface hash. The host side is `Speaker`
+// in `tests/test-plugin-smoke`.
 
 #[cfg(feature = "optional")]
 mod plugin {

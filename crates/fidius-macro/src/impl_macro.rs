@@ -193,6 +193,15 @@ pub fn generate_plugin_impl(attrs: &PluginImplAttrs, item: &ItemImpl) -> syn::Re
     let mut impl_methods: Vec<MethodInfo> = Vec::new();
     for impl_item in &item.items {
         if let ImplItem::Fn(method) = impl_item {
+            // A macro does not know if the condition is true. With a false one,
+            // the plugin would say that it has a method that is not there.
+            if let Some(cfg) = method.attrs.iter().find(|a| a.path().is_ident("cfg")) {
+                return Err(syn::Error::new_spanned(
+                    cfg,
+                    "`#[cfg]` on a method of a `#[plugin_impl]` block is not supported: write \
+                     one block for each configuration, and put the `#[cfg]` on the block",
+                ));
+            }
             let ret_type: Option<&Type> = match &method.sig.output {
                 ReturnType::Type(_, ty) => Some(ty.as_ref()),
                 ReturnType::Default => None,
@@ -1883,6 +1892,7 @@ fn generate_descriptor(
     let async_drop_fn = &async_entries.drop_fn;
 
     let optional_methods_ident = format_ident!("{}_OPTIONAL_METHODS", trait_name);
+    let method_count = format_ident!("{}_METHOD_COUNT", trait_name);
     let method_strs: Vec<String> = methods.iter().map(|m| m.to_string()).collect();
 
     // free_buffer is only meaningful for PluginAllocated. Arena strategy
@@ -1980,7 +1990,7 @@ fn generate_descriptor(
                 &#vtable_name as *const _ as *const _,
                 CAPS,
                 #free_buffer_expr,
-                #companion::METHOD_COUNT,
+                #companion::#method_count,
                 Some(#construct_name),
                 Some(#destroy_name),
                 #async_table_ptr,
