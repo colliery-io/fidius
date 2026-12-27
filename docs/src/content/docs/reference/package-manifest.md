@@ -224,6 +224,22 @@ If `output` is `None`, the archive is written to the current directory as
 (defaulting to `"fid"`). Returns a `PackResult` with `unsigned: true` if
 `package.sig` was not found.
 
+For a Python package, it calls `prepare_package` first.
+
+### `fidius_core::package::prepare_package(dir)`
+
+Add the files that a package needs before it is signed. For a Python package
+with a requirements file and no `vendor/` directory, it installs the
+dependencies into `vendor/`. For each other package it does nothing. Call it
+when you sign a package in code: prepare, sign, pack.
+
+```rust
+pub fn prepare_package(dir: &Path) -> Result<(), PackageError>
+```
+
+A signed package that needs new files gives `SignedPackageWouldChange`, and
+does not change.
+
 ### `fidius_core::package::unpack_package(archive, dest)`
 
 Extract a `.fid` archive to a destination directory. Returns the path to the
@@ -276,6 +292,12 @@ pub enum PackageError {
     #[error("package signature invalid for {path}")]
     SignatureInvalid { path: String },
 
+    #[error("package.sig covers the files of the package as they are, and ...")]
+    SignedPackageWouldChange { change: PackChange },
+
+    #[error("the output {path} is inside the package: choose an output outside it")]
+    OutputInsidePackage { path: String },
+
     #[error("archive error: {0}")]
     ArchiveError(String),
 
@@ -292,6 +314,8 @@ pub enum PackageError {
 | `BuildFailed` | `cargo build` returned a non-zero exit code, or `Cargo.toml` was not found in the package directory. | Fix compilation errors or ensure `Cargo.toml` is present. |
 | `SignatureNotFound` | No `package.sig` in the package directory. | Sign the package with `fidius package sign`. |
 | `SignatureInvalid` | No trusted key verified the signature. | Ensure the correct public key is being used. |
+| `SignedPackageWouldChange` | The package is signed, and the pack must change it. `change` says how. | Delete `package.sig` and pack once, then sign the package and pack again. |
+| `OutputInsidePackage` | The output of the pack is inside the package folder. | Choose an output outside the package. |
 | `ArchiveError` | Error creating or reading a `.fid` archive. | Check file permissions and disk space. |
 | `InvalidArchive` | Archive does not contain a valid package (no `package.toml`). | Ensure the archive was created with `fidius package pack`. |
 

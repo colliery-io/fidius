@@ -217,6 +217,7 @@ impl From<fidius_python::PythonCallError> for CallError {
                 index,
                 count: count as u32,
             },
+            P::NotImplemented { bit, .. } => CallError::NotImplemented { bit },
             P::WireModeMismatch {
                 method,
                 declared,

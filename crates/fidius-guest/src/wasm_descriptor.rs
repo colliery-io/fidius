@@ -17,7 +17,7 @@
 //! Like [`crate::python_descriptor`], a WASM component has no host-readable
 //! vtable, so the host needs an out-of-band hint: which exported interface the
 //! component implements, the method names in declaration (vtable) order with
-//! their wire mode, and the expected interface hash. The `#[plugin_interface]`
+//! their wire mode, which are optional, and the expected interface hash. The `#[plugin_interface]`
 //! macro emits this (Phase 3); for Phase 2 it is hand-authored alongside the
 //! reference WIT.
 
@@ -50,4 +50,8 @@ pub struct WasmMethodDesc {
     /// FIDIUS-I-0026). When true the export returns a `next()`-pollable resource
     /// rather than a value, so the host routes it through the streaming path.
     pub streaming: bool,
+    /// Whether the method is `#[optional]` in the interface. A component that
+    /// does not export it still loads, and its capability bit is not set
+    /// (FIDIUS-T-0227).
+    pub optional: bool,
 }

@@ -390,3 +390,66 @@ impl PluginDescriptor {
         self.capabilities & (1u64 << bit) != 0
     }
 }
+
+/// The capability bits of a plugin from its methods in declaration order, each
+/// as `(optional, present)`: bit N is set when the plugin has the optional
+/// method N of the interface. The bit order is that of the constants and the
+/// descriptors that the macros generate. The macros refuse an interface with
+/// more than 64 optional methods; this ignores the ones after 64.
+pub fn capability_bits(methods: impl IntoIterator<Item = (bool, bool)>) -> u64 {
+    methods
+        .into_iter()
+        .filter(|(optional, _)| *optional)
+        .take(64)
+        .enumerate()
+        .fold(0, |bits, (bit, (_, present))| {
+            bits | (u64::from(present) << bit)
+        })
+}
+
+/// The capability bit of the optional method at `index`, from whether each
+/// method of the interface is optional, in declaration order. The rule is that
+/// of [`capability_bits`].
+pub fn capability_bit(optional: impl IntoIterator<Item = bool>, index: usize) -> u32 {
+    optional.into_iter().take(index).filter(|o| *o).count() as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{capability_bit, capability_bits};
+
+    #[test]
+    fn capability_bit_agrees_with_capability_bits() {
+        let optional = [false, true, false, true, true];
+        for index in [1, 3, 4] {
+            let methods = optional.iter().enumerate().map(|(i, o)| (*o, i == index));
+            assert_eq!(
+                1 << capability_bit(optional, index),
+                capability_bits(methods)
+            );
+        }
+    }
+
+    #[test]
+    fn capability_bits_count_optional_methods_only() {
+        let required = (false, true);
+        assert_eq!(capability_bits([]), 0);
+        assert_eq!(capability_bits([required, required]), 0);
+        // Required methods between optional ones take no bit.
+        assert_eq!(
+            capability_bits([
+                required,
+                (true, true),
+                required,
+                (true, false),
+                (true, true)
+            ]),
+            0b101
+        );
+    }
+
+    #[test]
+    fn capability_bits_stop_at_64() {
+        assert_eq!(capability_bits([(true, true); 65]), u64::MAX);
+    }
+}

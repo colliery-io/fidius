@@ -766,7 +766,7 @@ pub fn package_verify(key_path: &Path, dir: &Path) -> Result {
 // ─── package pack ───────────────────────────────────────────────────────────
 
 pub fn package_pack(dir: &Path, output: Option<&Path>, precompile: bool) -> Result {
-    use fidius_core::package::PackageRuntime;
+    use fidius_core::package::{PackChange, PackageError, PackageRuntime};
 
     // WASM packages: validate (and optionally precompile) the component before
     // archiving. Building the component (cargo-component / componentize-py) is
@@ -781,6 +781,12 @@ pub fn package_pack(dir: &Path, output: Option<&Path>, precompile: bool) -> Resu
             .clone();
         if !dir.join(&component).exists() {
             return Err(format!("wasm component `{component}` not found in package dir").into());
+        }
+        if precompile && fidius_core::package::is_signed(dir) {
+            return Err(PackageError::SignedPackageWouldChange {
+                change: PackChange::Precompile,
+            }
+            .into());
         }
         prepare_wasm_pack(dir, &component, precompile)?;
     } else if precompile {

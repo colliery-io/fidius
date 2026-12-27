@@ -49,21 +49,25 @@ static METHODS: [WasmMethodDesc; 4] = [
         name: "greet",
         wire_raw: false,
         streaming: false,
+        optional: false,
     },
     WasmMethodDesc {
         name: "add",
         wire_raw: false,
         streaming: false,
+        optional: false,
     },
     WasmMethodDesc {
         name: "echo-bytes",
         wire_raw: true,
         streaming: false,
+        optional: false,
     },
     WasmMethodDesc {
         name: "probe-env",
         wire_raw: false,
         streaming: false,
+        optional: false,
     },
 ];
 static GREETER: WasmInterfaceDescriptor = WasmInterfaceDescriptor {
@@ -90,6 +94,7 @@ static T_METHODS: [WasmMethodDesc; 1] = [WasmMethodDesc {
     name: "tick",
     wire_raw: false,
     streaming: true,
+    optional: false,
 }];
 #[cfg(feature = "streaming")]
 static TICKER: WasmInterfaceDescriptor = WasmInterfaceDescriptor {

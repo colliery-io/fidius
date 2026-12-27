@@ -179,7 +179,7 @@ component to a `greeter.cwasm` (recorded in the manifest) so the host skips
 JIT at load. The `.cwasm` is engine-specific; if it doesn't match the host's
 wasmtime it is **ignored** (the host falls back to JIT), so it is purely a
 latency optimization. Run `--precompile` **before** signing, since it adds a
-file to the package.
+file to the package. `pack` refuses `--precompile` for a signed package.
 :::
 
 ## 5. Sign the package
