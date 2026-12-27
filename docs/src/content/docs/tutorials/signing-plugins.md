@@ -184,11 +184,16 @@ feature so the `CalculatorClient` type is generated (see
 The two builder methods that control signing:
 
 - `.require_signature(true)` -- the host will call `verify_signature()` on
-  every dylib before loading it. If the `.sig` file is missing, loading fails
-  with `LoadError::SignatureRequired`.
+  every dylib before loading it. A dylib with no `.sig` file is skipped, with
+  the reason `LoadError::SignatureRequired`.
 - `.trusted_keys(&[verifying_key])` -- provides the Ed25519 public keys that
   the host trusts. The signature must verify against at least one of these
-  keys; otherwise loading fails with `LoadError::SignatureInvalid`.
+  keys; otherwise the dylib is skipped, with the reason
+  `LoadError::SignatureInvalid`.
+
+The host never opens a skipped dylib. It looks for the plugin in the other
+dylibs of the search paths. If none of them has it, the load fails with
+`LoadError::PluginNotVerified`, which lists each skipped dylib and its reason.
 
 ## Step 6: Build and run
 
@@ -218,10 +223,10 @@ Update the host to load `otherkey.public` instead of `mykey.public`, rebuild,
 and run:
 
 ```
-Error: signature verification failed for target/debug/libcalculator_plugin.dylib
+Error: plugin 'BasicCalculator' not found in a verified library; skipped: signature verification failed for target/debug/libcalculator_plugin.dylib
 ```
 
-The host returns `LoadError::SignatureInvalid`. The signature itself is valid
+The reason is `LoadError::SignatureInvalid`. The signature itself is valid
 (it was produced with a real key), but it does not match any key in the
 `trusted_keys` list.
 
@@ -235,11 +240,11 @@ cargo run --bin calculator-host -- target/debug/
 ```
 
 ```
-Error: signature required but no .sig file found for target/debug/libcalculator_plugin.dylib
+Error: plugin 'BasicCalculator' not found in a verified library; skipped: signature required but no .sig file found for target/debug/libcalculator_plugin.dylib
 ```
 
-The host returns `LoadError::SignatureRequired`. When `require_signature(true)`
-is set, every dylib must have a corresponding `.sig` file.
+The reason is `LoadError::SignatureRequired`. When `require_signature(true)`
+is set, the host opens only dylibs that have a valid `.sig` file.
 
 ### Tampered file
 
@@ -255,10 +260,10 @@ cargo run --bin calculator-host -- target/debug/
 ```
 
 ```
-Error: signature verification failed for target/debug/libcalculator_plugin.dylib
+Error: plugin 'BasicCalculator' not found in a verified library; skipped: signature verification failed for target/debug/libcalculator_plugin.dylib
 ```
 
-The host returns `LoadError::SignatureInvalid`. The signature was valid for the
+The reason is `LoadError::SignatureInvalid`. The signature was valid for the
 original file contents, but the dylib has changed since signing.
 
 Re-sign after any legitimate rebuild:

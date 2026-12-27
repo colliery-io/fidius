@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 
 use fidius_core::package::{load_manifest_untyped, PackageRuntime};
 use fidius_core::python_descriptor::PythonInterfaceDescriptor;
+use pyo3::exceptions::PyAttributeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyAnyMethods, PyList};
 use tracing::{debug, info};
@@ -282,7 +283,7 @@ fn resolve_methods(
     obj: &Bound<'_, PyAny>,
     descriptor: &'static PythonInterfaceDescriptor,
     ctx_name: &str,
-) -> Result<Vec<Py<PyAny>>, PythonLoadError> {
+) -> Result<Vec<Option<Py<PyAny>>>, PythonLoadError> {
     // Resolve callables by direct attribute lookup on `obj` — the loaded module
     // (zero-config: the SDK's @method decorator returns the function unchanged,
     // so module-attribute lookup is canonical) OR a configured instance returned
@@ -292,13 +293,21 @@ fn resolve_methods(
 
     let mut callables = Vec::with_capacity(descriptor.methods.len());
     for method in descriptor.methods {
-        let callable =
-            obj.getattr(method.name)
-                .map_err(|e| PythonLoadError::MethodNotRegistered {
+        let callable = match obj.getattr(method.name) {
+            Ok(callable) => callable,
+            // The plugin does not have this optional method (FIDIUS-T-0227).
+            Err(e) if method.optional && e.is_instance_of::<PyAttributeError>(obj.py()) => {
+                callables.push(None);
+                continue;
+            }
+            Err(e) => {
+                return Err(PythonLoadError::MethodNotRegistered {
                     interface: descriptor.interface_name,
                     method: method.name,
                     message: format!("module '{module_name}': {e}"),
-                })?;
+                })
+            }
+        };
         if is_declared_async(&callable).map_err(|e| PythonLoadError::ImportFailed {
             module: module_name.clone(),
             message: format!("cannot inspect method '{}': {e}", method.name),
@@ -308,7 +317,7 @@ fn resolve_methods(
                 method: method.name,
             });
         }
-        callables.push(callable.unbind());
+        callables.push(Some(callable.unbind()));
     }
     Ok(callables)
 }

@@ -52,6 +52,20 @@ fn cleanup_sig() {
     let _ = std::fs::remove_file(sig_path);
 }
 
+/// The load found no verified library with the plugin, and skipped the one
+/// library of the folder for the reason that `reason` matches.
+fn skipped_for(
+    result: &Result<fidius_host::LoadedPlugin, LoadError>,
+    reason: impl Fn(&LoadError) -> bool,
+) -> bool {
+    match result {
+        Err(LoadError::PluginNotVerified { skipped, .. }) => {
+            skipped.len() == 1 && reason(&skipped[0])
+        }
+        _ => false,
+    }
+}
+
 #[test]
 #[serial_test::serial]
 fn signed_plugin_loads_with_correct_key() {
@@ -87,7 +101,7 @@ fn signed_plugin_fails_with_wrong_key() {
 
     let result = host.load("BasicCalculator");
     assert!(
-        matches!(result, Err(LoadError::SignatureInvalid { .. })),
+        skipped_for(&result, |e| matches!(e, LoadError::SignatureInvalid { .. })),
         "expected SignatureInvalid, got {:?}",
         result
     );
@@ -111,7 +125,10 @@ fn unsigned_plugin_fails_when_signature_required() {
 
     let result = host.load("BasicCalculator");
     assert!(
-        matches!(result, Err(LoadError::SignatureRequired { .. })),
+        skipped_for(&result, |e| matches!(
+            e,
+            LoadError::SignatureRequired { .. }
+        )),
         "expected SignatureRequired, got {:?}",
         result
     );

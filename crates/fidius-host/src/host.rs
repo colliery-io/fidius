@@ -278,10 +278,15 @@ impl PluginHost {
     ///
     /// Searches all configured paths for a dylib containing a plugin
     /// with the given name. Returns the loaded plugin ready for calling.
+    ///
+    /// With `require_signature`, a library whose signature does not verify is
+    /// skipped and never opened. If no other library has the plugin, the error
+    /// is [`LoadError::PluginNotVerified`], with the reason for each one.
     pub fn load(&self, name: &str) -> Result<LoadedPlugin, LoadError> {
         #[cfg(feature = "tracing")]
         tracing::info!(plugin_name = name, "loading plugin");
 
+        let mut skipped = Vec::new();
         for search_path in &self.search_paths {
             if !search_path.is_dir() {
                 continue;
@@ -296,9 +301,21 @@ impl PluginHost {
                     continue;
                 }
 
-                // Verify signature if required, before the library is opened
+                // Verify signature if required, before the library is opened. The
+                // plugin can be in another library, so the search goes on
+                // (FIDIUS-T-0224).
                 if self.require_signature {
-                    signing::verify_signature(&path, &self.trusted_keys)?;
+                    if let Err(e) = signing::verify_signature(&path, &self.trusted_keys) {
+                        skipped.push(match e {
+                            // The other reasons have the path already.
+                            LoadError::Io(io) => LoadError::Io(std::io::Error::new(
+                                io.kind(),
+                                format!("{}: {io}", path.display()),
+                            )),
+                            e => e,
+                        });
+                        continue;
+                    }
                 }
 
                 match loader::load_library(&path) {
@@ -322,6 +339,12 @@ impl PluginHost {
             }
         }
 
+        if !skipped.is_empty() {
+            return Err(LoadError::PluginNotVerified {
+                name: name.to_string(),
+                skipped,
+            });
+        }
         Err(LoadError::PluginNotFound {
             name: name.to_string(),
         })
@@ -387,14 +410,14 @@ impl PluginHost {
         let py = fidius_python::load_python_plugin(&dir, descriptor)
             .map_err(|e| LoadError::PythonLoad(e.to_string()))?;
         // Build the host-facing metadata from the manifest header + the
-        // interface descriptor. `capabilities`/`buffer_strategy` are cdylib
-        // concepts and take their no-op defaults for Python.
+        // interface descriptor. `buffer_strategy` is a cdylib concept and
+        // takes its no-op default for Python.
         let info = crate::types::PluginInfo {
             name: manifest.package.name.clone(),
             interface_name: descriptor.interface_name.to_string(),
             interface_hash: descriptor.interface_hash,
             interface_version: manifest.package.interface_version,
-            capabilities: 0,
+            capabilities: py.capabilities(),
             buffer_strategy: fidius_core::descriptor::BufferStrategyKind::PluginAllocated,
             runtime: crate::types::PluginRuntimeKind::Python,
         };
@@ -428,7 +451,7 @@ impl PluginHost {
             interface_name: descriptor.interface_name.to_string(),
             interface_hash: descriptor.interface_hash,
             interface_version: manifest.package.interface_version,
-            capabilities: 0,
+            capabilities: py.capabilities(),
             buffer_strategy: fidius_core::descriptor::BufferStrategyKind::PluginAllocated,
             runtime: crate::types::PluginRuntimeKind::Python,
         };
@@ -629,7 +652,7 @@ impl PluginHost {
             .map_err(|e| LoadError::WasmLoad(e.to_string()))
         };
 
-        let executor = match cwasm_path {
+        let mut executor = match cwasm_path {
             Some(cwasm) if cwasm.exists() => {
                 let bytes = std::fs::read(&cwasm)?;
                 // SAFETY: .cwasm is produced by `fidius pack`
@@ -661,6 +684,9 @@ impl PluginHost {
             _ => jit(interface, methods, capabilities, info)?,
         };
 
+        // Which optional methods the component has (FIDIUS-T-0227).
+        executor.resolve_optional_methods(descriptor.methods.iter().map(|m| m.optional));
+
         // Interface-hash integrity check (parity with cdylib/Python).
         let got = executor
             .interface_hash()
@@ -674,7 +700,6 @@ impl PluginHost {
 
         // FIDIUS-A-0006 / CI.3: bind config once via the guest `fidius-configure`
         // export, retaining a persistent store for subsequent method calls.
-        let mut executor = executor;
         // Before `configure`: the configured store takes its TLS config at
         // instantiation (FIDIUS-T-0221).
         if let Some(roots) = &self.tls_roots {

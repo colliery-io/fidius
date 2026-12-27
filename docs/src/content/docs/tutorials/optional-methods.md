@@ -283,6 +283,17 @@ The plugin loads without error. The capability bit 0 is `0` because
 `LegacyCalculator` does not implement `multiply`. The host's
 `has_capability(0)` check returns `false`, and the host skips the call.
 
+## Python and WASM plugins
+
+The host code does not change for a Python or WASM plugin. The host finds the
+optional methods of the plugin at load:
+
+- A Python plugin has an optional method when its module has a function with
+  that name. `fidius python-stub` marks the optional methods in the stub:
+  delete the functions that your plugin does not have. A function that stays
+  and raises `NotImplementedError` counts as present.
+- A WASM plugin has an optional method when its component exports it.
+
 ## You can also inspect capabilities via the CLI
 
 ```bash

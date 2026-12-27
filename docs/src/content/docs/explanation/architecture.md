@@ -281,9 +281,9 @@ pipeline (Stage 5 above): `dlopen`, validate, wrap in `PluginHandle`.
 
 ### Signature enforcement
 
-`require_signature(true)` on the `PluginHost` builder makes the host refuse a
-plugin that has no valid signature from one of its `trusted_keys`. Without it,
-the host does not check signatures. No other setting changes this.
+`require_signature(true)` on the `PluginHost` builder makes the host open only a
+dylib that has a valid signature from one of its `trusted_keys`. Without it, the
+host does not check signatures. No other setting changes this.
 
 ### Where packages fit in the crate hierarchy
 

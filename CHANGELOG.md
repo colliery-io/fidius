@@ -12,6 +12,57 @@
   plugin. Delete the call. To refuse unsigned plugins, use
   `require_signature(true)` with `trusted_keys`.
 
+### Added
+
+- `fidius_core::package::prepare_package`, the step that adds the Python
+  dependencies, to call before a sign. Also `is_signed` and `PackChange`.
+
+### Fixed
+
+- Optional methods of Python and WASM plugins (FIDIUS-T-0227). The typed
+  client gave `NotImplemented` for each optional method of such a plugin,
+  also when the plugin had it. The loaders now find which optional methods a
+  plugin has, and `PluginInfo::capabilities` has their bits.
+- A Python plugin without an optional method of the interface now loads. The
+  loader refused it before.
+- `fidius python-stub` no longer puts optional methods in the interface hash.
+  A stub of an interface with an optional method had a hash that no host
+  accepted. Generate such a stub again.
+- `fidius package pack` no longer writes an archive whose signature it broke
+  (FIDIUS-T-0223). When a package was signed before its Python dependencies
+  were in `vendor/`, or before `--precompile`, the pack added files and the
+  signature did not verify after the unpack. The pack now refuses such a
+  package and says what to do: pack once unsigned, sign, pack again.
+- `fidius package pack` refuses an output inside the package folder, for
+  example `pack .` with no `--output`. The archive held an empty copy of
+  itself, and the signature of a signed package did not verify.
+- A failed `pip install` during a pack leaves no partial `vendor/`. The next
+  pack took it as complete before.
+- With `require_signature(true)`, `PluginHost::load` failed for a signed plugin
+  when it met an unsigned library, or one signed with another key, before it
+  found the plugin (FIDIUS-T-0224). It now skips such a library, without
+  opening it, and goes on.
+
+### Compatibility
+
+The native ABI and the interface hashes do not change. Rust API changes:
+
+- `PythonMethodDesc` and `WasmMethodDesc` have a new field, `optional`. Code
+  that builds one with a struct literal (not through the macros) must add it.
+- New variant `PythonCallError::NotImplemented`. A `match` that lists every
+  variant does not compile.
+- New: `descriptor::capability_bits` and `descriptor::capability_bit` in
+  `fidius-guest`, and `PythonPluginHandle::capabilities`.
+- New variants `PackageError::SignedPackageWouldChange` and
+  `PackageError::OutputInsidePackage`. A `match` that lists every variant does
+  not compile.
+- New variant `LoadError::PluginNotVerified`: no verified library has the
+  plugin, and at least one library was skipped. `PluginHost::load` gives it
+  where it gave `SignatureRequired` or `SignatureInvalid` for a native plugin.
+  Those are now in its `skipped` list, and so is an I/O error of a check of a
+  signature, which stopped the load before. `load_wasm` and `load_python` do not
+  change. A `match` that lists every variant does not compile.
+
 ## 0.6.1 — extra CA roots for wasi:http (FIDIUS-T-0221)
 
 A host can trust a private CA for the outbound HTTPS (`wasi:http`) of its

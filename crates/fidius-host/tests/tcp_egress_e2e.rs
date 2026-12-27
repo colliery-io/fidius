@@ -210,6 +210,7 @@ static TCP_METHODS: [WasmMethodDesc; 1] = [WasmMethodDesc {
     name: "connect-and-echo",
     wire_raw: false,
     streaming: false,
+    optional: false,
 }];
 static TCP_ECHO: WasmInterfaceDescriptor = WasmInterfaceDescriptor {
     interface_name: "tcp-echo",

@@ -143,6 +143,10 @@ fidius package sign --key mykey.secret ./my-greeter-py
 fidius package pack ./my-greeter-py  # repack to include the .sig
 ```
 
+Sign after the first pack: the signature covers `vendor/`, and the first pack
+fills it. If you sign a package whose dependencies are not in `vendor/` yet,
+`pack` refuses it.
+
 Signed plugins can be verified by the host before load via `verify_package`.
 
 ## Step 6: Load and call from the host

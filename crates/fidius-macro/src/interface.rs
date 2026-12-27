@@ -346,10 +346,12 @@ fn generate_constants(ir: &InterfaceIR) -> TokenStream {
         .map(|m| {
             let name = m.name.to_string();
             let wire_raw = m.wire_raw;
+            let optional = !m.is_required();
             quote! {
                 #crate_path::python_descriptor::PythonMethodDesc {
                     name: #name,
                     wire_raw: #wire_raw,
+                    optional: #optional,
                 }
             }
         })
@@ -377,11 +379,13 @@ fn generate_constants(ir: &InterfaceIR) -> TokenStream {
             let name = crate::wit::to_kebab_case(&m.name.to_string());
             let wire_raw = m.wire_raw;
             let streaming = m.streaming;
+            let optional = !m.is_required();
             quote! {
                 #crate_path::wasm_descriptor::WasmMethodDesc {
                     name: #name,
                     wire_raw: #wire_raw,
                     streaming: #streaming,
+                    optional: #optional,
                 }
             }
         })
