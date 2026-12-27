@@ -33,6 +33,16 @@ fn egress_tcp_and_udp_default_to_deny_through_facade() {
     );
 }
 
+/// A host gives its CA roots with the facade only (FIDIUS-T-0239).
+#[test]
+fn tls_roots_resolve_through_facade() {
+    let refused: Result<fidius::TlsRoots, fidius::TlsRootsError> =
+        fidius::TlsRoots::from_pem("not a certificate");
+    assert!(refused.is_err());
+    let _set: fn(fidius::PluginHostBuilder, fidius::TlsRoots) -> fidius::PluginHostBuilder =
+        fidius::PluginHostBuilder::tls_roots;
+}
+
 #[test]
 fn egress_denied_constructs_through_facade() {
     let denied = EgressDenied::new("not allowed");

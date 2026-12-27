@@ -17,7 +17,8 @@
 use std::path::{Path, PathBuf};
 
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-use fidius_core::package::{PackageError, PackageManifest};
+/// The types that the functions of this module take and give.
+pub use fidius_core::package::{PackageError, PackageManifest};
 use serde::de::DeserializeOwned;
 
 /// Load and validate a package manifest against a host-defined schema.
