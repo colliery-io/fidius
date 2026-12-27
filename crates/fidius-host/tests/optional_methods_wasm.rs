@@ -26,19 +26,20 @@ use fidius_host::{CallError, PluginHost};
 use test_plugin_smoke::__fidius_Speaker::Speaker_WASM_DESCRIPTOR;
 use test_plugin_smoke::SpeakerClient;
 
-/// Build the fixture, with or without the optional methods. Each has its own
-/// target directory, so tests at the same time do not share an output file.
-fn component(optional: bool) -> Vec<u8> {
+/// Build the fixture with `feature`, or with none for the older interface. Each
+/// has its own target directory, so tests at the same time do not share an
+/// output file.
+fn component(feature: Option<&str>) -> Vec<u8> {
     let fixture =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/wasm-fixtures/macro-optional");
-    let target = fixture.join(if optional { "target/v2" } else { "target/v1" });
+    let target = fixture.join("target").join(feature.unwrap_or("v1"));
     let mut cmd = Command::new("cargo");
     cmd.args(["build", "--target", "wasm32-wasip2", "--release"])
         .arg("--target-dir")
         .arg(&target)
         .current_dir(&fixture);
-    if optional {
-        cmd.args(["--features", "optional"]);
+    if let Some(feature) = feature {
+        cmd.args(["--features", feature]);
     }
     let status = cmd
         .status()
@@ -47,7 +48,7 @@ fn component(optional: bool) -> Vec<u8> {
     std::fs::read(target.join("wasm32-wasip2/release/macro_optional.wasm")).unwrap()
 }
 
-fn load(root: &Path, optional: bool) -> SpeakerClient {
+fn load(root: &Path, feature: Option<&str>) -> SpeakerClient {
     let dir = root.join("speaker");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -57,7 +58,7 @@ fn load(root: &Path, optional: bool) -> SpeakerClient {
          [wasm]\ncomponent = \"speaker.wasm\"\n",
     )
     .unwrap();
-    std::fs::write(dir.join("speaker.wasm"), component(optional)).unwrap();
+    std::fs::write(dir.join("speaker.wasm"), component(feature)).unwrap();
     let handle = PluginHost::builder()
         .search_path(root)
         .build()
@@ -74,7 +75,7 @@ fn text(s: &str) -> String {
 #[test]
 fn a_component_with_the_optional_methods_can_be_called() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let client = load(tmp.path(), true);
+    let client = load(tmp.path(), Some("optional"));
 
     assert_eq!(client.handle().info().capabilities, 0b11);
     assert_eq!(client.whisper(&text("Hey")).unwrap(), "hey");
@@ -85,7 +86,7 @@ fn a_component_with_the_optional_methods_can_be_called() {
 #[test]
 fn a_component_without_the_optional_methods_loads() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let client = load(tmp.path(), false);
+    let client = load(tmp.path(), None);
 
     assert_eq!(client.handle().info().capabilities, 0);
     assert_eq!(client.say(&text("Hey")).unwrap(), "Hey");
@@ -103,16 +104,33 @@ fn a_component_without_the_optional_methods_loads() {
     assert!(matches!(raw, Err(CallError::NotImplemented { bit: 1 })));
 }
 
+/// The plugin is built against the interface that has the method, and leaves it
+/// out (FIDIUS-T-0240).
+#[test]
+fn a_component_can_leave_out_an_optional_method() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let client = load(tmp.path(), Some("partial"));
+
+    assert_eq!(client.handle().info().capabilities, 0b10);
+    assert_eq!(client.say(&text("Hey")).unwrap(), "Hey");
+    assert_eq!(client.name().unwrap(), "wasm-speaker-partial");
+    assert_eq!(client.repeat(&text("ab"), &2).unwrap(), "abab");
+    assert!(matches!(
+        client.whisper(&text("Hey")),
+        Err(CallError::NotImplemented { bit: 0 })
+    ));
+}
+
 #[cfg(feature = "async")]
 #[tokio::test]
 async fn the_async_client_calls_optional_methods() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let client = load(tmp.path(), true);
+    let client = load(tmp.path(), Some("optional"));
     assert_eq!(client.whisper_async(&text("Hey")).await.unwrap(), "hey");
     assert_eq!(client.repeat_async(&text("a"), &2).await.unwrap(), "aa");
 
     let old = tempfile::TempDir::new().unwrap();
-    let client = load(old.path(), false);
+    let client = load(old.path(), None);
     assert!(matches!(
         client.repeat_async(&text("a"), &1).await,
         Err(CallError::NotImplemented { bit: 1 })

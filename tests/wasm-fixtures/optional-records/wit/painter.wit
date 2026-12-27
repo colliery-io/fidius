@@ -1,0 +1,21 @@
+package fidius:painter@0.1.0;
+
+interface painter {
+    record plugin-error {
+        code: string,
+        message: string,
+        details: option<string>,
+    }
+    record size {
+        width: u32,
+        height: u32,
+    }
+    area: func(size: size) -> u32;
+    label: func(size: size) -> string;
+    fidius-interface-hash: func() -> u64;
+    fidius-configure: func(config: list<u8>);
+}
+
+world painter-plugin {
+    export painter;
+}

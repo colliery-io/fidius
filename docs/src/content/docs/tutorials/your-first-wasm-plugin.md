@@ -47,7 +47,7 @@ A WASM plugin crate is **wasm-only**: it depends on `fidius-guest` (the
 wasm-buildable subset of the fidius runtime — interface hashing, descriptors, the
 value model) plus the macros and `wit-bindgen`. The `fidius` facade also builds
 for WASM: with it, use `crate = "fidius"` on both macros. This tutorial uses the
-two smaller crates, which a method with a stream argument also needs.
+two smaller crates.
 
 ```toml
 # Cargo.toml

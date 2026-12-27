@@ -26,6 +26,10 @@ use crate::ir::{BufferStrategyAttr, InterfaceIR};
 /// Strip fidius-specific helper attributes (`#[optional]`, `#[method_meta]`,
 /// `#[trait_meta]`) from the trait and its methods so the emitted trait
 /// compiles as a plain Rust trait definition.
+///
+/// An `#[optional]` method with no body gets one that panics, so that a plugin
+/// can leave the method out (FIDIUS-T-0240). A host never calls it: the vtable
+/// slot of the method is empty and its capability bit is not set.
 fn strip_optional_attrs(item: &ItemTrait) -> ItemTrait {
     fn is_fidius_helper(attr: &syn::Attribute) -> bool {
         attr.path().is_ident("optional")
@@ -38,7 +42,19 @@ fn strip_optional_attrs(item: &ItemTrait) -> ItemTrait {
     cleaned.attrs.retain(|attr| !is_fidius_helper(attr));
     for trait_item in &mut cleaned.items {
         if let TraitItem::Fn(method) = trait_item {
+            let optional = method.attrs.iter().any(|a| a.path().is_ident("optional"));
             method.attrs.retain(|attr| !is_fidius_helper(attr));
+            if optional && method.default.is_none() {
+                let message = format!(
+                    "the plugin does not implement the optional method `{}`",
+                    method.sig.ident
+                );
+                method
+                    .attrs
+                    .push(syn::parse_quote!(#[allow(unused_variables)]));
+                method.default = Some(syn::parse_quote!({ ::core::unimplemented!(#message) }));
+                method.semi_token = None;
+            }
         }
     }
     cleaned
@@ -252,28 +268,27 @@ fn generate_vtable(ir: &InterfaceIR) -> TokenStream {
         })
         .collect();
 
-    // Constructor function that takes bare fn pointers and wraps optional ones in Some()
-    let constructor_name = format_ident!("new_{}_vtable", ir.trait_name.to_string().to_lowercase());
-
-    let params: Vec<TokenStream> = ir
-        .methods
-        .iter()
-        .map(|m| {
-            let name = &m.name;
-            let ft = method_fn_type(m);
-            quote! { #name: #ft }
-        })
-        .collect();
-
-    let field_assigns: Vec<TokenStream> = ir
+    // The builder that `#[plugin_impl]` fills the vtable with: one setter for
+    // each method, by name. All slots of a vtable have the same type, so a call
+    // with the functions in order would hide a wrong order (FIDIUS-T-0240).
+    let builder_name = format_ident!("{}_VTableBuilder", ir.trait_name);
+    let names: Vec<_> = ir.methods.iter().map(|m| &m.name).collect();
+    let types: Vec<_> = ir.methods.iter().map(method_fn_type).collect();
+    let setters: Vec<_> = names.iter().map(|n| format_ident!("with_{}", n)).collect();
+    let finish: Vec<TokenStream> = ir
         .methods
         .iter()
         .map(|m| {
             let name = &m.name;
             if m.optional_since.is_some() {
-                quote! { #name: Some(#name) }
-            } else {
-                quote! { #name }
+                return quote! { #name: self.#name };
+            }
+            let message = format!("the plugin does not implement the method `{name}`");
+            quote! {
+                #name: match self.#name {
+                    Some(f) => f,
+                    None => panic!(#message),
+                }
             }
         })
         .collect();
@@ -284,10 +299,29 @@ fn generate_vtable(ir: &InterfaceIR) -> TokenStream {
             #(#fields,)*
         }
 
-        #[allow(clippy::too_many_arguments)]
-        pub const fn #constructor_name(#(#params),*) -> #vtable_name {
-            #vtable_name {
-                #(#field_assigns,)*
+        /// Fills the vtable by method name, for `#[plugin_impl]`.
+        #[allow(non_camel_case_types)]
+        pub struct #builder_name {
+            #(#names: Option<#types>,)*
+        }
+
+        impl #builder_name {
+            pub const fn empty() -> Self {
+                Self { #(#names: None,)* }
+            }
+
+            #(
+                pub const fn #setters(mut self, f: #types) -> Self {
+                    self.#names = Some(f);
+                    self
+                }
+            )*
+
+            /// An optional method with no function has an empty slot.
+            pub const fn finish(self) -> #vtable_name {
+                #vtable_name {
+                    #(#finish,)*
+                }
             }
         }
     }
@@ -535,7 +569,12 @@ fn generate_method_indices(ir: &InterfaceIR) -> TokenStream {
         })
         .collect();
 
-    quote! { #(#indices)* }
+    let count = ir.methods.len() as u32;
+    quote! {
+        #(#indices)*
+        /// The number of methods of the interface, with the optional ones.
+        pub const METHOD_COUNT: u32 = #count;
+    }
 }
 
 /// Generate a typed `{Trait}Client` struct that wraps a `PluginHandle` and

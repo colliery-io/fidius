@@ -171,6 +171,20 @@ fn the_calculator_tutorials_build_and_run() {
         out.contains("multiply is not supported by this plugin"),
         "{out}"
     );
+
+    // A new plugin without the method.
+    let heading = "## Step 6: Leave the method out of a new plugin";
+    ws.write(
+        "calculator-plugin/src/lib.rs",
+        block_after(OPTIONAL_METHODS, heading),
+    );
+    ws.cargo(&["build"]);
+    let out = ws.run_host(&built);
+    assert!(out.contains("add(3, 7) = 10"), "{out}");
+    assert!(
+        out.contains("multiply is not supported by this plugin"),
+        "{out}"
+    );
 }
 
 #[test]

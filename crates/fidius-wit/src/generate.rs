@@ -74,6 +74,7 @@ struct Collected {
     structs: Vec<(Vec<String>, syn::ItemStruct)>,
     enums: Vec<(Vec<String>, syn::ItemEnum)>,
     the_trait: Option<syn::ItemTrait>,
+    impls: Vec<syn::ItemImpl>,
 }
 
 /// Recursively gather items, descending into inline `mod m { .. }` and (when
@@ -97,6 +98,9 @@ fn collect(
                     return Err("multiple #[plugin_interface] traits found".into());
                 }
                 acc.the_trait = Some(t.clone());
+            }
+            Item::Impl(i) if has_attr(&i.attrs, "plugin_impl") => {
+                acc.impls.push(i.clone());
             }
             Item::Mod(m) => {
                 let mut child = mod_path.to_vec();
@@ -124,6 +128,26 @@ fn collect(
         }
     }
     Ok(())
+}
+
+/// Whether the plugin has `method` of the interface `interface`. True when the
+/// source has no implementation of it: then the WIT has each method.
+fn implements(impls: &[syn::ItemImpl], interface: &syn::Ident, method: &syn::Ident) -> bool {
+    let mut of_interface = impls
+        .iter()
+        .filter(|i| {
+            i.trait_
+                .as_ref()
+                .and_then(|(_, path, _)| path.segments.last())
+                .is_some_and(|s| s.ident == *interface)
+        })
+        .peekable();
+    of_interface.peek().is_none()
+        || of_interface.any(|i| {
+            i.items
+                .iter()
+                .any(|item| matches!(item, syn::ImplItem::Fn(f) if f.sig.ident == *method))
+        })
 }
 
 /// Build the `.wit` + conversions from the collected items.
@@ -156,6 +180,12 @@ fn assemble(acc: Collected) -> Result<Generated, String> {
     let mut methods: Vec<WitMethod> = Vec::new();
     for item in &the_trait.items {
         let TraitItem::Fn(f) = item else { continue };
+        // The component exports what the plugin has: an optional method that it
+        // leaves out is not in the WIT (FIDIUS-T-0240).
+        if has_attr(&f.attrs, "optional") && !implements(&acc.impls, &the_trait.ident, &f.sig.ident)
+        {
+            continue;
+        }
         let mut params = Vec::new();
         for arg in &f.sig.inputs {
             let FnArg::Typed(pt) = arg else { continue }; // skip &self

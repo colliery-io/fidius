@@ -23,6 +23,15 @@
 
 ### Fixed
 
+- **A native plugin could run the wrong method** (FIDIUS-T-0240). When the
+  methods of a `#[plugin_impl]` block were in another order than in the trait, a
+  call of one method ran another one, with no error. The order does not matter
+  now. The fault is in the built library: compare the order in your plugins, and
+  build again each one where it differs. Python and WASM plugins did not have it.
+- A native or WASM plugin can leave out an `#[optional]` method of the interface
+  that it builds against (FIDIUS-T-0240). It did not compile before.
+- A WASM plugin on the `fidius` facade can have a method with a `Stream` argument
+  (FIDIUS-T-0241). It did not compile before.
 - Optional methods of Python and WASM plugins (FIDIUS-T-0227). The typed
   client gave `NotImplemented` for each optional method of such a plugin,
   also when the plugin had it. The loaders now find which optional methods a
@@ -51,6 +60,10 @@
 
 The native ABI and the interface hashes do not change. Rust API changes:
 
+- The generated `new_<trait>_vtable` function is gone. `<Trait>_VTableBuilder`
+  takes its place, with one setter for each method. Only generated code used it.
+- An `#[optional]` method with no body has a default body now, which panics. Only
+  a direct call of the trait method in Rust can reach it.
 - `PythonMethodDesc` and `WasmMethodDesc` have a new field, `optional`. Code
   that builds one with a struct literal (not through the macros) must add it.
 - New variant `PythonCallError::NotImplemented`. A `match` that lists every

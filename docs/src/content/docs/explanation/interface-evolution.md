@@ -128,6 +128,12 @@ if handle.has_capability(ImageFilter_CAP_PROCESS_V2.trailing_zeros()) {
 The `has_capability()` method asserts that the bit index is less than 64
 and checks `capabilities & (1u64 << bit) != 0`.
 
+### Which Plugins Can Be Without a Method
+
+A plugin that is older than an optional method does not have it. A new plugin can
+leave it out too: the macro gives the method a default body, and the vtable slot
+stays empty. In both cases the capability bit is not set.
+
 ### Python and WASM Plugins
 
 A Python or WASM plugin has no descriptor with a bitfield. The host finds the

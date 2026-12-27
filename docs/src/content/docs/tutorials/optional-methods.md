@@ -228,11 +228,35 @@ The old plugin loads with no error, because optional methods are not in the
 interface hash. Its capability bit 0 is not set, so the client does not call
 `multiply` and gives `CallError::NotImplemented`.
 
-:::note
-A native plugin that you build against the new interface must implement
-`multiply`: Rust requires each method of a trait. "Optional" is for the plugins
-that are older than the method.
-:::
+## Step 6: Leave the method out of a new plugin
+
+A plugin that you build against the new interface can leave out `multiply` too.
+Replace the plugin in `calculator-plugin/src/lib.rs`:
+
+```rust
+use calculator_interface::{
+    plugin_impl, AddInput, AddOutput, Calculator, __fidius_Calculator,
+};
+
+pub struct BasicCalculator;
+
+#[plugin_impl(Calculator)]
+impl Calculator for BasicCalculator {
+    fn add(&self, input: AddInput) -> AddOutput {
+        AddOutput {
+            result: input.a + input.b,
+        }
+    }
+}
+
+fidius::fidius_plugin_registry!();
+```
+
+Build and run again. The host says that `multiply` is not supported.
+
+`#[plugin_interface]` gives an optional method a default body, so Rust does not
+require it. The host never calls that body. A required method that is missing is
+still a build error.
 
 ## Python and WASM plugins
 

@@ -13,8 +13,7 @@
 // limitations under the License.
 
 //! The vtable code that #[plugin_interface] writes passes clippy in the host
-//! crate with no allow of the host's own: the vtable constructor uses field
-//! shorthand, and it allows one argument per method. Run with
+//! crate with no allow of the host's own. Run with
 //! `cargo clippy -p fidius-macro --test clippy_clean_vtable`.
 #![deny(clippy::redundant_field_names, clippy::too_many_arguments)]
 
