@@ -31,7 +31,7 @@
 //! # For plugin crate authors
 //!
 //! ```ignore
-//! use my_interface::{plugin_impl, MyPlugin, PluginError};
+//! use my_interface::{plugin_impl, MyPlugin, PluginError, __fidius_MyPlugin};
 //!
 //! pub struct MyImpl;
 //!

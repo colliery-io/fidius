@@ -162,14 +162,15 @@ fidius package build ./calc-plugin --debug
 
 ## 7. Sign the package
 
-Generate a keypair and sign the package manifest:
+Generate a keypair and sign the package:
 
 ```bash
 fidius keygen --out publisher
 fidius package sign --key publisher.secret ./calc-plugin
 ```
 
-This signs the `package.toml` file and writes a `.sig` file alongside it.
+This signs a digest of all the files of the package, except `target/` and `.git/`,
+and writes the signature to `package.sig` in the package.
 
 ## 8. Pack the package for distribution
 

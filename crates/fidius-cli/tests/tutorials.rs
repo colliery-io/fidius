@@ -22,6 +22,8 @@ use std::process::Command;
 
 const FIRST_PLUGIN: &str =
     include_str!("../../../docs/src/content/docs/tutorials/your-first-plugin.md");
+const WHITE_LABEL: &str =
+    include_str!("../../../docs/src/content/docs/how-to/white-label-interface.md");
 const OPTIONAL_METHODS: &str =
     include_str!("../../../docs/src/content/docs/tutorials/optional-methods.md");
 
@@ -33,6 +35,24 @@ fn block_after<'a>(page: &'a str, heading: &str) -> &'a str {
     let (_, rest) = rest.split_once("\n```").expect("a code block");
     let (_, code) = rest.split_once('\n').unwrap();
     code.split_once("```").expect("the end of the code block").0
+}
+
+/// The crates of this checkout take the place of crates.io.
+fn patch() -> String {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let crates = crates.canonicalize().unwrap();
+    let mut patch = "\n[patch.crates-io]\n".to_string();
+    for name in [
+        "fidius",
+        "fidius-core",
+        "fidius-guest",
+        "fidius-host",
+        "fidius-macro",
+    ] {
+        let path = crates.join(name);
+        patch.push_str(&format!("{name} = {{ path = {path:?} }}\n"));
+    }
+    patch
 }
 
 struct Workspace {
@@ -94,24 +114,12 @@ fn the_calculator_tutorials_build_and_run() {
         tmp: tempfile::TempDir::new().unwrap(),
     };
 
-    // Your First Plugin. The crates of this checkout take the place of crates.io.
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let crates = crates.canonicalize().unwrap();
+    // Your First Plugin.
     let (_, rest) = FIRST_PLUGIN
         .split_once("# Cargo.toml\n[workspace]")
         .expect("the manifest of the workspace");
     let mut root = format!("[workspace]{}", rest.split_once("```").unwrap().0);
-    root.push_str("\n[patch.crates-io]\n");
-    for name in [
-        "fidius",
-        "fidius-core",
-        "fidius-guest",
-        "fidius-host",
-        "fidius-macro",
-    ] {
-        let path = crates.join(name);
-        root.push_str(&format!("{name} = {{ path = {path:?} }}\n"));
-    }
+    root.push_str(&patch());
     ws.write("Cargo.toml", &root);
     for name in ["interface", "plugin", "host"] {
         let manifest = format!("calculator-{name}/Cargo.toml");
@@ -163,4 +171,35 @@ fn the_calculator_tutorials_build_and_run() {
         out.contains("multiply is not supported by this plugin"),
         "{out}"
     );
+}
+
+#[test]
+fn the_white_label_how_to_builds() {
+    let ws = Workspace {
+        tmp: tempfile::TempDir::new().unwrap(),
+    };
+    let members = "[workspace]\nresolver = \"2\"\nmembers = [\"cloacina-plugin\", \"plugin\"]\n";
+    ws.write("Cargo.toml", &format!("{members}{}", patch()));
+    // The interface crate as `fidius init-interface` writes it.
+    ws.write(
+        "cloacina-plugin/Cargo.toml",
+        &format!(
+            "[package]\nname = \"cloacina-plugin\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n\
+             [features]\nhost = [\"fidius/host\"]\n\n[dependencies]\nfidius = \"{}\"\n",
+            env!("CARGO_PKG_VERSION")
+        ),
+    );
+    let interface = block_after(WHITE_LABEL, "Edit `cloacina-plugin/src/lib.rs`:");
+    ws.write("cloacina-plugin/src/lib.rs", interface);
+    let manifest = block_after(WHITE_LABEL, "A plugin author's `Cargo.toml`:");
+    ws.write(
+        "plugin/Cargo.toml",
+        &manifest.replace(
+            "cloacina-plugin = \"1.0\"",
+            "cloacina-plugin = { path = \"../cloacina-plugin\" }",
+        ),
+    );
+    let plugin = block_after(WHITE_LABEL, "Their `src/lib.rs`:");
+    ws.write("plugin/src/lib.rs", plugin);
+    ws.cargo(&["build"]);
 }

@@ -94,7 +94,7 @@ A native `async fn` stops at its next await point. A WASM call drops its
 store, so a configured WASM instance loses its in-memory state. A sync method
 and a Python method run on a blocking thread, with no cancel. To set the worker
 count of a native plugin's runtime, call `.async_workers(n)` on the builder.
-To load WASI 0.3 components, add `fidius-host` with its `wasi-p3` feature.
+To load WASI 0.3 components, enable the `wasm` and `wasi-p3` features.
 See [Async Calls](../../explanation/async-calls/) and
 `examples/09_async_calls`.
 

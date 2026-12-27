@@ -75,6 +75,7 @@ This creates:
 ```
 my-plugin/
   Cargo.toml
+  package.toml
   src/
     lib.rs
 ```
@@ -103,7 +104,8 @@ my-api = { path = "/path/to/my-api", features = ["host"] }
 fidius-test = "0.6"
 ```
 
-The path of the interface crate is absolute.
+The path of the interface crate is absolute. A version from crates.io is written
+in full, for example `0.6.1`.
 
 The `cdylib` crate type gives the library that a host loads. The `rlib` crate type
 lets the tests link the plugin.
