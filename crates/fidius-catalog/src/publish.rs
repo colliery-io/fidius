@@ -19,6 +19,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use fidius_core::package::{
@@ -137,6 +138,7 @@ impl Catalog {
             blocking(move || fs::write(&path, &signature).map_err(failed("write", &path))).await?;
         }
         let archive = blocking(move || {
+            fix_times(&copy)?;
             let path = work.path().join("package.fid");
             pack_package(&copy, Some(&path)).map_err(CatalogError::Package)?;
             fs::read(&path).map_err(failed("read", &path))
@@ -431,6 +433,27 @@ fn unpack(archive: &[u8], dest: &Path) -> Result<PathBuf, CatalogError> {
         .map_err(|e| CatalogError::storage("make a temporary file", e))?;
     fs::write(file.path(), archive).map_err(failed("write", file.path()))?;
     unpack_package(file.path(), dest).map_err(CatalogError::Package)
+}
+
+/// The time of each file goes into the archive. With one fixed time (in 2001),
+/// a second publish of a folder gives the same bytes.
+fn fix_times(dir: &Path) -> Result<(), CatalogError> {
+    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    for item in fs::read_dir(dir).map_err(failed("read", dir))? {
+        let path = item.map_err(failed("read", dir))?.path();
+        if path.is_dir() {
+            fix_times(&path)?;
+            continue;
+        }
+        // Windows needs the right to write. Elsewhere the file can be read-only.
+        let file = fs::File::options()
+            .read(true)
+            .write(cfg!(windows))
+            .open(&path);
+        file.and_then(|file| file.set_modified(time))
+            .map_err(failed("set the time of", &path))?;
+    }
+    Ok(())
 }
 
 /// Copy the files of a package. Leaves out what the digest and a pack leave

@@ -609,6 +609,26 @@ async fn a_fetch_refuses_a_package_that_the_index_does_not_name() {
     assert!(matches!(e, CatalogError::Mismatch { .. }), "{e}");
 }
 
+/// So a second publish can put back lost bytes.
+#[tokio::test]
+async fn a_folder_gives_the_same_archive_each_time() {
+    let dir = package("rust");
+    let archive = || async {
+        let f = Fixture::new();
+        let author = author();
+        let publish = f.catalog();
+        let publish = publish.publish_folder::<Any>(dir.path(), Some(&author));
+        publish.await.unwrap();
+        f.blobs().list().await.unwrap()[0].digest
+    };
+    let first = archive().await;
+    let file = std::fs::File::open(dir.path().join("src/lib.rs")).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    // The archive has whole seconds.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(archive().await, first);
+}
+
 /// The bytes of a version that is there are lost. The same archive puts them
 /// back, and a different archive cannot: it must not say that all is well.
 #[tokio::test]
