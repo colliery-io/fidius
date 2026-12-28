@@ -17,8 +17,7 @@
 
 use std::collections::HashMap;
 
-use fidius::{plugin_impl, plugin_interface, PluginError};
-use fidius_macro::WitType;
+use fidius::{plugin_impl, plugin_interface, PluginError, WitType};
 use serde::{Deserialize, Serialize};
 
 #[derive(WitType, Serialize, Deserialize, Clone, Debug, PartialEq)]

@@ -18,7 +18,6 @@ Feature: The same call gives the same result on every runtime
       | a record inside a record         |
     Then the host gets the same value
 
-  @gap-python:FIDIUS-T-0250
   Scenario: An option and an enum arrive as they were sent
     When the host sends each value below and the plugin sends it back
       | no value, and a present value |
@@ -48,7 +47,6 @@ Feature: The same call gives the same result on every runtime
     And the host can load and call another plugin
     And the next call to the same plugin works
 
-  @gap-wasm:FIDIUS-T-0251
   Scenario: The error of a crash says what happened
     When a method panics, or raises an exception that it does not expect
     Then the host gets an error that has the message of the plugin

@@ -14,8 +14,6 @@ host = ["fidius/host"]
 
 [dependencies]
 fidius = { path = "../../../crates/fidius" }
-# For `WitType`, which the facade does not export (FIDIUS-T-0252).
-fidius-macro = { path = "../../../crates/fidius-macro" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
