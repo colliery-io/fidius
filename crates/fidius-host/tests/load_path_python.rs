@@ -168,7 +168,7 @@ fn another_package_with_the_same_module_is_refused() {
     let first = load(&a, LoadOptions::new()).unwrap();
     let e = err(load(&b, LoadOptions::new())).to_string();
     assert!(
-        e.contains("restart") && e.contains(&*a.to_string_lossy()),
+        e.contains("share their modules") && e.contains(&*a.to_string_lossy()),
         "{e}"
     );
     assert_eq!(name(&first), "from-a");
@@ -186,7 +186,7 @@ fn another_package_with_the_same_parent_module_is_refused() {
     std::fs::write(b.join("lp_parent/__init__.py"), "").unwrap();
     load(&a, LoadOptions::new()).unwrap();
     let e = err(load(&b, LoadOptions::new())).to_string();
-    assert!(e.contains("not from the package"), "{e}");
+    assert!(e.contains("Python takes module"), "{e}");
 }
 
 /// A folder with no `__init__.py` loses to a package of the same name anywhere
@@ -206,7 +206,7 @@ fn a_package_that_shadows_the_parent_folder_does_not_run() {
 
     let dir = stage(tmp.path(), "a", "lp_shadow.entry", "mine");
     let e = err(load(&dir, LoadOptions::new())).to_string();
-    assert!(e.contains("not from the package"), "{e}");
+    assert!(e.contains("Python takes module"), "{e}");
     assert!(!marker.exists(), "code of the other package ran");
 }
 
@@ -244,7 +244,7 @@ fn a_module_of_python_itself_is_refused() {
     let tmp = tempfile::TempDir::new().unwrap();
     let dir = stage(tmp.path(), "a", "sys", "plain");
     let e = err(load(&dir, LoadOptions::new())).to_string();
-    assert!(e.contains("not from the package"), "{e}");
+    assert!(e.contains("Python takes module"), "{e}");
 }
 
 // Defined here: a test binary can link only one plugin fixture.

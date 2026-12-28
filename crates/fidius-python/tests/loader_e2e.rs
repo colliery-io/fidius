@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fidius_core::python_descriptor::{PythonInterfaceDescriptor, PythonMethodDesc};
-use fidius_python::{load_python_plugin, PythonCallError};
+use fidius_python::{load_python_plugin, PythonCallError, PythonLoadError};
 
 const HASH: u64 = 0xDEADBEEF_CAFEF00D;
 const GREETER_METHODS: [PythonMethodDesc; 3] = [
@@ -286,4 +286,60 @@ fn out_of_range_method_index_errors() {
     let (_tmp, handle) = load_greeter();
     let err = handle.call_typed_json(99, b"[]").unwrap_err();
     assert!(matches!(err, PythonCallError::InvalidMethodIndex { .. }));
+}
+
+/// The module of another package has the name (FIDIUS-T-0254).
+#[test]
+fn a_module_from_another_package_is_refused() {
+    let (desc, module) = fresh_descriptor(&GREETER_METHODS);
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let first = make_plugin(&first, &module, HASH, GREETER_METHODS_SRC);
+    let second = make_plugin(&second, &module, HASH, GREETER_METHODS_SRC);
+
+    load_python_plugin(&first, desc).unwrap();
+    let error = load_python_plugin(&second, desc).err().unwrap();
+    assert!(
+        matches!(&error, PythonLoadError::ModuleFromElsewhere { module: m, .. } if *m == module),
+        "{error}"
+    );
+    let text = error.to_string();
+    assert!(text.contains(second.to_str().unwrap()), "{text}");
+    // The refused package is not on the path of the first one.
+    pyo3::Python::attach(|py| {
+        use pyo3::types::PyAnyMethods;
+        let path = py.import("sys").unwrap().getattr("path").unwrap();
+        assert!(path.contains(first.to_str().unwrap()).unwrap());
+        assert!(!path.contains(second.to_str().unwrap()).unwrap());
+    });
+    // The same folder is the same module.
+    load_python_plugin(&first, desc).unwrap();
+}
+
+/// During development, a file of the package can be a link to the source.
+#[cfg(unix)]
+#[test]
+fn a_module_that_is_a_link_loads() {
+    let (desc, module) = fresh_descriptor(&GREETER_METHODS);
+    let (tmp, source) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dir = make_plugin(&tmp, &module, HASH, GREETER_METHODS_SRC);
+    let (file, moved) = (
+        dir.join(format!("{module}.py")),
+        source.path().join("source.py"),
+    );
+    std::fs::rename(&file, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &file).unwrap();
+    load_python_plugin(&dir, desc).unwrap();
+}
+
+/// Python has this module already.
+#[test]
+fn a_module_of_python_itself_is_refused() {
+    let (desc, _) = fresh_descriptor(&GREETER_METHODS);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = make_plugin(&tmp, "sys", HASH, GREETER_METHODS_SRC);
+    let error = load_python_plugin(&dir, desc).err().unwrap();
+    assert!(
+        matches!(error, PythonLoadError::ModuleFromElsewhere { .. }),
+        "{error}"
+    );
 }

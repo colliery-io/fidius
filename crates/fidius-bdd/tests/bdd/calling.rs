@@ -20,26 +20,34 @@ use std::fmt::Debug;
 use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
 use fidius_host::CallError;
-use order::__fidius_Order::{Order_PYTHON_DESCRIPTOR, Order_WASM_DESCRIPTOR};
 use order::OrderClient;
-use speaker::__fidius_Speaker::{Speaker_PYTHON_DESCRIPTOR, Speaker_WASM_DESCRIPTOR};
 use speaker::{Line, Point, Shape, SpeakerClient};
 
-use crate::driver::{load, Plugin};
+use crate::driver::{interface, load, Interface, Plugin};
 use crate::Host;
 
 static SPEAKER: Plugin = Plugin {
     krate: "speaker",
+    feature: None,
     native: "RustSpeaker",
-    python: &Speaker_PYTHON_DESCRIPTOR,
-    wasm: &Speaker_WASM_DESCRIPTOR,
+    hash: speaker::__fidius_Speaker::Speaker_INTERFACE_HASH,
 };
+static SPEAKER_INTERFACE: Interface = interface!(
+    speaker::__fidius_Speaker,
+    Speaker_PYTHON_DESCRIPTOR,
+    Speaker_WASM_DESCRIPTOR
+);
 static ORDER: Plugin = Plugin {
     krate: "order",
+    feature: None,
     native: "RustOrder",
-    python: &Order_PYTHON_DESCRIPTOR,
-    wasm: &Order_WASM_DESCRIPTOR,
+    hash: order::__fidius_Order::Order_INTERFACE_HASH,
 };
+static ORDER_INTERFACE: Interface = interface!(
+    order::__fidius_Order,
+    Order_PYTHON_DESCRIPTOR,
+    Order_WASM_DESCRIPTOR
+);
 
 #[derive(Default)]
 pub struct State {
@@ -94,7 +102,7 @@ impl State {
 
 #[given(r#"an interface "Speaker" and a plugin of it on every runtime"#)]
 fn a_speaker(host: &mut Host) {
-    let handle = load(&SPEAKER, host.runtime);
+    let handle = load(&SPEAKER, SPEAKER_INTERFACE, host.runtime);
     host.calling.speaker = Some(SpeakerClient::from_handle(handle).unwrap());
 }
 
@@ -200,7 +208,7 @@ fn bytes_in_reverse(host: &mut Host) {
 
 #[given("a plugin that lists its methods in another order than the interface")]
 fn a_plugin_in_another_order(host: &mut Host) {
-    let handle = load(&ORDER, host.runtime);
+    let handle = load(&ORDER, ORDER_INTERFACE, host.runtime);
     host.calling.order = Some(OrderClient::from_handle(handle).unwrap());
 }
 
@@ -214,6 +222,9 @@ fn call_each_method(host: &mut Host) {
 
 #[then("each call runs the method with that name")]
 fn each_call_runs_its_method(host: &mut Host) {
+    if host.evolving.ran() {
+        return crate::evolving::the_methods_work(host);
+    }
     host.calling.check_results();
 }
 
@@ -253,7 +264,7 @@ fn the_host_gets_an_error(host: &mut Host) {
 
 #[then("the host can load and call another plugin")]
 fn the_host_keeps_running(host: &mut Host) {
-    let other = OrderClient::from_handle(load(&ORDER, host.runtime)).unwrap();
+    let other = OrderClient::from_handle(load(&ORDER, ORDER_INTERFACE, host.runtime)).unwrap();
     assert_eq!(other.first().unwrap(), "first");
 }
 

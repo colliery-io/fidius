@@ -505,14 +505,18 @@ impl PluginHost {
         options.refuse_sandbox("Python")?;
         options.refuse_host_functions("Python")?;
         let config = options.config.as_ref().map(|c| c.json()).transpose()?;
-        let py = fidius_python::load_python_plugin_exact(dir, interface.python(), config).map_err(
-            |e| match e {
-                fidius_python::PythonLoadError::InterfaceHashMismatch { got, expected, .. } => {
-                    LoadError::InterfaceHashMismatch { got, expected }
-                }
-                e => LoadError::PythonLoad(e.to_string()),
-            },
-        )?;
+        let py = match config {
+            Some(config) => {
+                fidius_python::load_python_plugin_configured(dir, interface.python(), config)
+            }
+            None => fidius_python::load_python_plugin(dir, interface.python()),
+        }
+        .map_err(|e| match e {
+            fidius_python::PythonLoadError::InterfaceHashMismatch { got, expected, .. } => {
+                LoadError::InterfaceHashMismatch { got, expected }
+            }
+            e => LoadError::PythonLoad(e.to_string()),
+        })?;
         python_handle(dir, interface.python(), py)
     }
 

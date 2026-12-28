@@ -1,0 +1,18 @@
+[package]
+name = "greeter"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+host = ["fidius/host"]
+
+[dependencies]
+fidius = { path = "../../../crates/fidius" }
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wit-bindgen = "0.44"

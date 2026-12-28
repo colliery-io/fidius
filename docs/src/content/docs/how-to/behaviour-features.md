@@ -25,10 +25,10 @@ can count on.
 
 ## Run the features
 
-You need the WASM target, and a Python that `pyo3` can use:
+You need the WASM targets, and a Python that `pyo3` can use:
 
 ```sh
-rustup target add wasm32-wasip2
+rustup target add wasm32-wasip2 wasm32-wasip3
 angreal bdd
 ```
 
