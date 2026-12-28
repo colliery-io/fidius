@@ -79,8 +79,8 @@ use crate::record::{
     StoredPackage,
 };
 use crate::{
-    BlobRef, BlobStore, Build, CatalogError, CatalogIndex, Digest, Entry, Listed, Name, PackageId,
-    Published,
+    BlobRef, BlobStore, Build, CatalogError, CatalogIndex, Digest, Entry, Listed, Name, Package,
+    PackageId, Published, Versioning,
 };
 
 /// How many objects a list reads at the same time.
@@ -382,6 +382,23 @@ impl CatalogIndex for ObjectIndex {
     async fn remove(&self, id: &PackageId) -> Result<(), CatalogError> {
         self.update(&id.namespace, &id.name, |record| {
             Ok((record.remove(id)?, true))
+        })
+        .await
+    }
+
+    async fn package(&self, namespace: &Name, name: &Name) -> Result<Package, CatalogError> {
+        let (record, _) = self.read(namespace, name).await?;
+        Ok(record.package(namespace, name))
+    }
+
+    async fn set_versioning(
+        &self,
+        namespace: &Name,
+        name: &Name,
+        versioning: Versioning,
+    ) -> Result<(), CatalogError> {
+        self.update(namespace, name, |record| {
+            Ok((record.set_versioning(name, versioning)?, true))
         })
         .await
     }

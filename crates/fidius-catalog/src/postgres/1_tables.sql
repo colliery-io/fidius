@@ -1,3 +1,13 @@
+-- The version rules of each package: `scheme` is `semver` or `increasing`. A
+-- publish, a removal and a change of the rules lock the row.
+CREATE TABLE {schema}.fidius_catalog_packages (
+    namespace text NOT NULL,
+    name text NOT NULL,
+    scheme text NOT NULL,
+    strict boolean NOT NULL,
+    PRIMARY KEY (namespace, name)
+);
+
 -- One row for each version. `entry` is the JSON of `fidius_catalog::Entry`. It
 -- is text, because `jsonb` refuses some strings that a manifest can have.
 CREATE TABLE {schema}.fidius_catalog_versions (
@@ -5,6 +15,14 @@ CREATE TABLE {schema}.fidius_catalog_versions (
     name text NOT NULL,
     version text NOT NULL,
     entry text NOT NULL,
+    PRIMARY KEY (namespace, name, version)
+);
+
+-- The removed versions. No publish can use them again.
+CREATE TABLE {schema}.fidius_catalog_removed (
+    namespace text NOT NULL,
+    name text NOT NULL,
+    version text NOT NULL,
     PRIMARY KEY (namespace, name, version)
 );
 

@@ -21,7 +21,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 
-use crate::{BlobRef, Build, CatalogError, Digest, Entry, Listed, Name, PackageId};
+use crate::{
+    BlobRef, Build, CatalogError, Digest, Entry, Listed, Name, Package, PackageId, Versioning,
+};
 
 /// Bytes by digest. It needs no index.
 #[async_trait]
@@ -79,8 +81,11 @@ pub trait CatalogIndex: Send + Sync {
     /// Add a version. It does not become active.
     ///
     /// A version that exists with a different package digest fails with
-    /// [`CatalogError::VersionExists`], and an entry that fails
-    /// [`Entry::check`] with its error.
+    /// [`CatalogError::VersionExists`], one that was removed with
+    /// [`CatalogError::VersionRemoved`], and an entry that fails
+    /// [`Entry::check`] with its error. A version that is new must pass
+    /// [`Versioning::check_new`], in the same step: two publishes at the same
+    /// time must not break the strict rule.
     async fn publish(&self, entry: &Entry) -> Result<Published, CatalogError>;
 
     /// Add a build to a version, by the rules of [`Entry::add_build`].
@@ -110,8 +115,24 @@ pub trait CatalogIndex: Send + Sync {
     async fn deactivate(&self, namespace: &Name, name: &Name) -> Result<(), CatalogError>;
 
     /// Remove a version, but not its bytes. The active version fails with
-    /// [`CatalogError::VersionActive`].
+    /// [`CatalogError::VersionActive`]. The index remembers the version, and
+    /// no publish can use it again.
     async fn remove(&self, id: &PackageId) -> Result<(), CatalogError>;
+
+    /// The versions of one package, sorted as in [`Self::list`], and its
+    /// version rules. A package that does not exist has no versions, and the
+    /// rules that [`Self::set_versioning`] gave it, or the default ones.
+    async fn package(&self, namespace: &Name, name: &Name) -> Result<Package, CatalogError>;
+
+    /// Set the version rules of a package, which need not exist. It fails, and
+    /// changes nothing, when a published version does not fit the new scheme:
+    /// see [`Versioning::check_published`].
+    async fn set_versioning(
+        &self,
+        namespace: &Name,
+        name: &Name,
+        versioning: Versioning,
+    ) -> Result<(), CatalogError>;
 
     /// Each blob that an entry of any namespace needs. A prune deletes the
     /// others. So it fails when it cannot read an entry, and when the index is

@@ -29,6 +29,7 @@ diesel = { version = "2.3", default-features = false, features = ["postgres"], o
 futures = { workspace = true, optional = true }
 # No cloud client: the host turns on `aws`, `gcp` or `azure`, and makes it.
 object_store = { version = "0.14", default-features = false, optional = true }
+semver = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

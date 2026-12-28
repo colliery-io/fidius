@@ -14,7 +14,7 @@
 
 //! The errors of the catalog.
 
-use crate::{Digest, PackageId};
+use crate::{Digest, PackageId, Scheme};
 
 /// An error of the catalog or of its storage.
 #[derive(Debug, thiserror::Error)]
@@ -110,6 +110,35 @@ pub enum CatalogError {
     /// Not of the form `sha256:` and 64 lowercase hex digits.
     #[error("'{0}' is not a digest")]
     InvalidDigest(String),
+
+    /// The version does not fit the scheme of its package. See
+    /// [`Versioning`](crate::Versioning).
+    #[error("version '{version}' of '{name}' does not fit the version scheme '{scheme}'")]
+    VersionScheme {
+        /// The package.
+        name: String,
+        /// The version.
+        version: String,
+        /// The scheme.
+        scheme: Scheme,
+    },
+
+    /// The package is strict, and has or had a version that is as high or
+    /// higher.
+    #[error("{id} is not higher than version {highest}, and the package is strict")]
+    VersionNotHigher {
+        /// The refused version.
+        id: Box<PackageId>,
+        /// The highest version so far. It can be a removed one.
+        highest: String,
+    },
+
+    /// The version was removed. No later publish can use it again.
+    #[error("{id} was removed, and a removed version cannot be published again")]
+    VersionRemoved {
+        /// The version.
+        id: Box<PackageId>,
+    },
 
     /// No version of the package exists in the namespace.
     #[error("package '{name}' does not exist")]

@@ -46,7 +46,7 @@ use bytes::Bytes;
 
 use crate::{
     BlobRef, BlobStore, Build, CatalogError, CatalogIndex, Digest, Entry, Listed, Manifest, Name,
-    PackageId, Published,
+    PackageId, Published, Versioning,
 };
 
 /// A long time for `delete_older`.
@@ -208,6 +208,8 @@ pub async fn test_catalog_index(index: Arc<dyn CatalogIndex>, other: Arc<dyn Cat
     publish_and_resolve(&*index, &*other).await;
     builds(&*index, &*other).await;
     activate_and_remove(&*index, &*other).await;
+    versioning(&*index, &*other).await;
+    strict_at_the_same_time(&index, &other).await;
     namespaces(&*index).await;
     names(&*index).await;
     changes_at_the_same_time(&index, &other).await;
@@ -283,7 +285,7 @@ async fn builds(index: &dyn CatalogIndex, other: &dyn CatalogIndex) {
     );
     index.publish(&published).await.expect("publish");
     let missing = PackageId {
-        version: name("9"),
+        version: name("9.0.0"),
         ..published.id.clone()
     };
     assert_error!(
@@ -396,11 +398,189 @@ async fn activate_and_remove(index: &dyn CatalogIndex, other: &dyn CatalogIndex)
         index.deactivate(&ns, &blur).await,
         CatalogError::PackageNotFound { .. }
     );
-    // A removed version can be published again, with new content.
-    index
-        .publish(&entry(&ns, "blur", "2.0.0", "new"))
+    // A removed version stays used, also for the same content.
+    for content in ["new", "two"] {
+        assert_error!(
+            other.publish(&entry(&ns, "blur", "2.0.0", content)).await,
+            CatalogError::VersionRemoved { .. }
+        );
+    }
+    let three = entry(&ns, "blur", "3.0.0", "three");
+    index.publish(&three).await.expect("a different version");
+}
+
+async fn versioning(index: &dyn CatalogIndex, other: &dyn CatalogIndex) {
+    let ns = name(&unique("versioning"));
+    let (blur, count) = (name("blur"), name("count"));
+    let publish = |package: &'static str, version: &'static str| {
+        let entry = entry(&ns, package, version, version);
+        async move { index.publish(&entry).await }
+    };
+    let rules = |package: &Name| {
+        let package = package.clone();
+        let ns = &ns;
+        async move {
+            other
+                .package(ns, &package)
+                .await
+                .expect("package")
+                .versioning
+        }
+    };
+
+    // Semver is the default. A lower version after a higher one is fine.
+    assert_eq!(rules(&blur).await, Versioning::default());
+    assert_error!(
+        publish("blur", "1").await,
+        CatalogError::VersionScheme { .. }
+    );
+    for version in ["2.0.0", "1.2.5"] {
+        publish("blur", version).await.expect("publish");
+    }
+    let package = other.package(&ns, &blur).await.expect("package");
+    assert_eq!(
+        versions(&package.versions, "blur"),
+        [("1.2.5".into(), false), ("2.0.0".into(), false)]
+    );
+
+    // Before the first publish. The package does not exist yet.
+    let increasing = Versioning::increasing();
+    let set = index.set_versioning(&ns, &count, increasing).await;
+    set.expect("set the rules");
+    assert_eq!(rules(&count).await, increasing);
+    assert!(!index
+        .list(&ns)
         .await
-        .expect("publish after a remove");
+        .expect("list")
+        .iter()
+        .any(|l| l.name == "count"));
+    assert_error!(
+        index.resolve(&ns, &count, None).await,
+        CatalogError::PackageNotFound { .. }
+    );
+    assert_error!(
+        publish("count", "1.0.0").await,
+        CatalogError::VersionScheme { .. }
+    );
+    for version in ["10", "9"] {
+        publish("count", version).await.expect("publish");
+    }
+
+    // A new scheme must fit the published versions. A failure changes nothing.
+    assert_error!(
+        index
+            .set_versioning(&ns, &count, Versioning::semver())
+            .await,
+        CatalogError::VersionScheme { .. }
+    );
+    assert_eq!(rules(&count).await, increasing);
+
+    // Strict: higher than each earlier version, also than a removed one.
+    let strict = increasing.strict();
+    let set = other.set_versioning(&ns, &count, strict).await;
+    set.expect("set the rules");
+    assert_eq!(rules(&count).await, strict);
+    assert_error!(
+        publish("count", "8").await,
+        CatalogError::VersionNotHigher { .. }
+    );
+    assert_eq!(
+        publish("count", "9").await.expect("the same version again"),
+        Published::Existing
+    );
+    publish("count", "12").await.expect("publish");
+    let id = |version: &str| PackageId {
+        namespace: ns.clone(),
+        name: count.clone(),
+        version: name(version),
+    };
+    index.remove(&id("12")).await.expect("remove");
+    assert_error!(
+        publish("count", "11").await,
+        CatalogError::VersionNotHigher { .. }
+    );
+    assert_error!(
+        publish("count", "12").await,
+        CatalogError::VersionRemoved { .. }
+    );
+    publish("count", "13").await.expect("publish");
+
+    // The rules stay when no version is left. Then the scheme can change.
+    for version in ["9", "10", "13"] {
+        index.remove(&id(version)).await.expect("remove");
+    }
+    assert_eq!(rules(&count).await, strict);
+    let semver = Versioning::semver().strict();
+    let set = index.set_versioning(&ns, &count, semver).await;
+    set.expect("set the rules");
+    publish("count", "1.0.0").await.expect("publish");
+    assert_error!(
+        publish("count", "1.0.0-rc.1").await,
+        CatalogError::VersionNotHigher { .. }
+    );
+
+    // A different package and a different namespace have their own rules.
+    assert_eq!(rules(&blur).await, Versioning::default());
+    let elsewhere = name(&unique("versioning"));
+    let package = index.package(&elsewhere, &count).await.expect("package");
+    assert_eq!(package.versioning, Versioning::default());
+}
+
+/// Publishes to a strict package, at the same time as a removal and as each
+/// other.
+async fn strict_at_the_same_time(index: &Arc<dyn CatalogIndex>, other: &Arc<dyn CatalogIndex>) {
+    let ns = name(&unique("strict-race"));
+    let blur = name("blur");
+    let strict = Versioning::increasing().strict();
+    for round in 0..10 {
+        let set = index.set_versioning(&ns, &blur, strict).await;
+        set.expect("set the rules");
+        // The highest version counts before and after its removal.
+        let highest = entry(&ns, "blur", &format!("{}", round * 10 + 9), "highest");
+        index.publish(&highest).await.expect("publish");
+        let (remover, id) = (other.clone(), highest.id.clone());
+        let remove = tokio::spawn(async move { remover.remove(&id).await });
+        let lower: Vec<_> = (0..4u32)
+            .map(|i| {
+                let client = if i.is_multiple_of(2) { index } else { other }.clone();
+                let entry = entry(&ns, "blur", &format!("{}", round * 10 + i), "lower");
+                tokio::spawn(async move { client.publish(&entry).await })
+            })
+            .collect();
+        remove.await.expect("task").expect("remove");
+        for publish in lower {
+            assert_error!(
+                publish.await.expect("task"),
+                CatalogError::VersionNotHigher { .. }
+            );
+        }
+    }
+    // Nothing is higher than the last version, so it is always published. The
+    // others are, or get the error.
+    let last = 1000 + 8;
+    let publishes: Vec<_> = (1001..=last)
+        .map(|version: u32| {
+            let client = if version.is_multiple_of(2) {
+                index
+            } else {
+                other
+            }
+            .clone();
+            let entry = entry(&ns, "blur", &version.to_string(), "race");
+            tokio::spawn(async move { (version, client.publish(&entry).await) })
+        })
+        .collect();
+    let mut published = Vec::new();
+    for publish in publishes {
+        match publish.await.expect("task") {
+            (version, Ok(_)) => published.push(version),
+            (_, Err(CatalogError::VersionNotHigher { .. })) => {}
+            (version, Err(e)) => panic!("publish {version}: {e}"),
+        }
+    }
+    assert!(published.contains(&last));
+    let package = index.package(&ns, &blur).await.expect("package");
+    assert_eq!(package.versions.len(), published.len());
 }
 
 /// An activate and a remove of one version at the same time: the active version
@@ -412,7 +592,7 @@ async fn activate_against_remove(index: &Arc<dyn CatalogIndex>, other: &Arc<dyn 
     index.publish(&old).await.expect("publish");
     for round in 0..20 {
         index.activate(&old.id).await.expect("activate the old one");
-        let new = entry(&ns, "blur", &format!("2.{round}"), "new");
+        let new = entry(&ns, "blur", &format!("2.{round}.0"), "new");
         index.publish(&new).await.expect("publish");
         let (activator, id) = (index.clone(), new.id.clone());
         let activate = tokio::spawn(async move { activator.activate(&id).await });
@@ -466,7 +646,7 @@ async fn names(index: &dyn CatalogIndex) {
         "é",
         "e\u{301}",
     ];
-    let versions = ["1.0.0", "1.0.0-RC.1", "1.0.0-rc.1", "1.0.0+b.1", "1"];
+    let versions = ["1.0.0", "1.0.0-RC.1", "1.0.0-rc.1", "1.0.0+b.1", "1.0.1"];
     for package in packages {
         for version in versions {
             let content = format!("{package} {version}");
@@ -527,7 +707,7 @@ async fn changes_at_the_same_time(index: &Arc<dyn CatalogIndex>, other: &Arc<dyn
     let changes: Vec<_> = (0..CLIENTS)
         .map(|i| {
             let (index, id) = (client(i), id.clone());
-            let version = entry(&ns, "blur", &format!("2.{i}"), "x");
+            let version = entry(&ns, "blur", &format!("2.{i}.0"), "x");
             tokio::spawn(async move {
                 index.publish(&version).await?;
                 let build = build(&format!("platform-{i}"), 600, "x");

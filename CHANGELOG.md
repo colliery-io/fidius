@@ -61,6 +61,10 @@
 - The trust rules of the catalog (FIDIUS-T-0231, FIDIUS-A-0014): the key lists
   `author_keys` and `builder_keys`, `allow_unsigned` for development, the signed
   `build.json`, and the trait `Signer` for a key in a key service.
+- Version rules for each package in the catalog (FIDIUS-T-0257): `semver`, the
+  default, or `increasing` whole numbers, with `Catalog::set_versioning`. A
+  strict package takes only a version that is higher than each earlier one. A
+  removed version stays used: no publish can use it again.
 - `fidius_core::package::prepare_package`, the step that adds the Python
   dependencies, to call before a sign. Also `is_signed` and `PackChange`.
 

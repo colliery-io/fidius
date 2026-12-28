@@ -24,7 +24,9 @@ use fidius_core::package::PackageRuntime;
 use crate::cache::Cache;
 use crate::files::blocking;
 use crate::trust::Trust;
-use crate::{BlobRef, BlobStore, CatalogError, CatalogIndex, Digest, Listed, Name, PackageId};
+use crate::{
+    BlobRef, BlobStore, CatalogError, CatalogIndex, Digest, Listed, Name, PackageId, Versioning,
+};
 
 /// The plugins of one namespace, in an index and a blob store.
 ///
@@ -193,7 +195,37 @@ impl Catalog {
         self.index.deactivate(&self.namespace, &name).await
     }
 
-    /// Remove a version from the index. Its bytes stay until a prune. The
+    /// The version rules of a package.
+    pub async fn versioning(&self, package: &str) -> Result<Versioning, CatalogError> {
+        let name = Name::new(package)?;
+        let package = self.index.package(&self.namespace, &name).await?;
+        Ok(package.versioning)
+    }
+
+    /// Set the version rules of a package, for all hosts. A host can do this
+    /// before the first publish. Without it, the rules are
+    /// [`Versioning::semver`].
+    ///
+    /// A new scheme fails with [`CatalogError::VersionScheme`] when a published
+    /// version does not fit it.
+    ///
+    /// ```ignore
+    /// catalog.set_versioning("blur", Versioning::increasing().strict()).await?;
+    /// ```
+    pub async fn set_versioning(
+        &self,
+        package: &str,
+        versioning: Versioning,
+    ) -> Result<(), CatalogError> {
+        let name = Name::new(package)?;
+        let index = &self.index;
+        index
+            .set_versioning(&self.namespace, &name, versioning)
+            .await
+    }
+
+    /// Remove a version from the index. Its bytes stay until a prune. No later
+    /// publish can use the version again, also not with the same content. The
     /// active version fails with [`CatalogError::VersionActive`].
     pub async fn remove(&self, package: &str, version: &str) -> Result<(), CatalogError> {
         self.index.remove(&self.id(package, version)?).await

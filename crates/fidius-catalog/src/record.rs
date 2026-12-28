@@ -19,7 +19,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Build, CatalogError, Digest, Entry, Listed, Name, PackageId, Published};
+use crate::{
+    Build, CatalogError, Digest, Entry, Listed, Name, Package, PackageId, Published, Versioning,
+};
 
 const FORMAT: &str = "fidius-catalog-v1";
 
@@ -30,6 +32,11 @@ pub(crate) struct PackageRecord {
     active: Option<Name>,
     /// Not parsed, so that a broken entry does not hide the others.
     versions: BTreeMap<Name, serde_json::Value>,
+    #[serde(default)]
+    versioning: Versioning,
+    /// No publish can use these versions again.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    removed: BTreeSet<Name>,
     /// The random identifiers of the last writes, for a storage that can lose
     /// the answer to a write.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -47,6 +54,8 @@ impl PackageRecord {
             format: FORMAT.to_string(),
             active: None,
             versions: BTreeMap::new(),
+            versioning: Versioning::default(),
+            removed: BTreeSet::new(),
             recent_writes: Vec::new(),
         }
     }
@@ -91,6 +100,14 @@ impl PackageRecord {
                 offered: entry.digest,
             });
         }
+        if self.removed.contains(&entry.id.version) {
+            return Err(CatalogError::VersionRemoved {
+                id: Box::new(entry.id.clone()),
+            });
+        }
+        let earlier = self.versions.keys().chain(&self.removed);
+        self.versioning
+            .check_new(&entry.id, earlier.map(Name::as_str))?;
         self.store(entry)?;
         Ok(Published::New)
     }
@@ -149,9 +166,29 @@ impl PackageRecord {
             });
         }
         match self.versions.remove(&id.version) {
-            Some(_) => Ok(()),
+            Some(_) => {
+                self.removed.insert(id.version.clone());
+                Ok(())
+            }
             None => Err(version_not_found(id)),
         }
+    }
+
+    pub(crate) fn package(&self, namespace: &Name, name: &Name) -> Package {
+        Package {
+            versioning: self.versioning,
+            versions: self.list(namespace, name),
+        }
+    }
+
+    pub(crate) fn set_versioning(
+        &mut self,
+        name: &Name,
+        versioning: Versioning,
+    ) -> Result<(), CatalogError> {
+        versioning.check_published(name, self.versions.keys().map(Name::as_str))?;
+        self.versioning = versioning;
+        Ok(())
     }
 
     pub(crate) fn list(&self, namespace: &Name, name: &Name) -> Vec<Listed> {
@@ -211,7 +248,7 @@ impl PackageRecord {
         Ok(())
     }
 
-    /// A record whose versions were all removed is the same as no record.
+    /// A package whose versions were all removed does not exist.
     fn require_versions(&self, name: &Name) -> Result<(), CatalogError> {
         if self.versions.is_empty() {
             return Err(CatalogError::PackageNotFound {

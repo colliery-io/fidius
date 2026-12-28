@@ -113,7 +113,12 @@ async fn a_leftover_temporary_file_is_not_seen() {
 async fn a_broken_entry_does_not_hide_the_others() {
     let tmp = tempfile::TempDir::new().unwrap();
     let index = FileIndex::new(tmp.path());
-    for (package, version) in [("a", "1"), ("b", "1"), ("b", "2"), ("c", "1")] {
+    for (package, version) in [
+        ("a", "1.0.0"),
+        ("b", "1.0.0"),
+        ("b", "2.0.0"),
+        ("c", "1.0.0"),
+    ] {
         index.publish(&entry(package, version)).await.unwrap();
     }
     let ns = tmp.path().join("ns");
@@ -136,16 +141,16 @@ async fn a_broken_entry_does_not_hide_the_others() {
         [
             ("Z.json", None, false),
             ("a", None, false),
-            ("b", Some("1"), false),
-            ("b", Some("2"), true),
-            ("c", Some("1"), false),
+            ("b", Some("1.0.0"), false),
+            ("b", Some("2.0.0"), true),
+            ("c", Some("1.0.0"), false),
         ]
     );
     let reason = list[4].entry.as_ref().unwrap_err();
     assert!(reason.contains("the entry of b@1"), "{reason}");
 
     // A broken entry fails, and nothing replaces it or its blobs.
-    for (package, version) in [("a", "1"), ("b", "1"), ("c", "1")] {
+    for (package, version) in [("a", "1.0.0"), ("b", "1.0.0"), ("c", "1.0.0")] {
         let e = index
             .resolve(&name("ns"), &name(package), Some(&name(version)))
             .await
@@ -158,7 +163,7 @@ async fn a_broken_entry_does_not_hide_the_others() {
     assert!(matches!(e, CatalogError::BrokenEntry { .. }), "{e}");
     // The good version still works.
     index
-        .resolve(&name("ns"), &name("b"), Some(&name("2")))
+        .resolve(&name("ns"), &name("b"), Some(&name("2.0.0")))
         .await
         .unwrap();
 }
@@ -179,7 +184,7 @@ async fn crash_writer() {
     for i in 0..10_000u32 {
         let bytes = Bytes::from(vec![i as u8; 1 << 16]);
         store.put(&Digest::of(&bytes), bytes).await.unwrap();
-        let version = format!("{}-{i}", std::process::id());
+        let version = format!("{}.{i}.0", std::process::id());
         let entry = entry("blur", &version);
         index.publish(&entry).await.unwrap();
         index.activate(&entry.id).await.unwrap();
@@ -221,5 +226,5 @@ async fn a_killed_writer_leaves_no_broken_entry() {
         }
     }
     // The lock of a killed process is free.
-    index.publish(&entry("blur", "after")).await.unwrap();
+    index.publish(&entry("blur", "0.0.1")).await.unwrap();
 }

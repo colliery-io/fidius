@@ -36,8 +36,8 @@ use crate::record::{
     StoredPackage,
 };
 use crate::{
-    BlobRef, BlobStore, Build, CatalogError, CatalogIndex, Digest, Entry, Listed, Name, PackageId,
-    Published,
+    BlobRef, BlobStore, Build, CatalogError, CatalogIndex, Digest, Entry, Listed, Name, Package,
+    PackageId, Published, Versioning,
 };
 
 /// A [`CatalogIndex`] in a local folder: one JSON file for each package.
@@ -185,6 +185,24 @@ impl CatalogIndex for FileIndex {
         let target = id.clone();
         self.update(&id.namespace, &id.name, move |record| {
             Ok((record.remove(&target)?, true))
+        })
+        .await
+    }
+
+    async fn package(&self, namespace: &Name, name: &Name) -> Result<Package, CatalogError> {
+        let (index, namespace, name) = (self.clone(), namespace.clone(), name.clone());
+        blocking(move || Ok(index.read(&namespace, &name)?.package(&namespace, &name))).await
+    }
+
+    async fn set_versioning(
+        &self,
+        namespace: &Name,
+        name: &Name,
+        versioning: Versioning,
+    ) -> Result<(), CatalogError> {
+        let target = name.clone();
+        self.update(namespace, name, move |record| {
+            Ok((record.set_versioning(&target, versioning)?, true))
         })
         .await
     }
