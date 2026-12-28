@@ -77,6 +77,10 @@
 - The trait `PluginManager` and its implementation `CatalogManager`
   (FIDIUS-T-0258): load, load the latest and unload plugins by name. The parts of
   a host share one client of a plugin.
+- The features `catalog`, `catalog-postgres` and `catalog-object-store` of the
+  `fidius` facade, off by default (FIDIUS-T-0237): the catalog is in
+  `fidius::catalog`. The docs have a how-to page and a page about its trust model,
+  and `examples/11_catalog` shows it.
 - `fidius_core::package::prepare_package`, the step that adds the Python
   dependencies, to call before a sign. Also `is_signed` and `PackChange`.
 

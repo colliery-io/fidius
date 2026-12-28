@@ -57,8 +57,12 @@ jobs:
       - name: Run the library example
         if: matrix.profile == 'dev'
         run: cargo run -p fidius-examples --example 10_load_a_library
-      # No crate of the workspace turns on `python` of fidius-host, so the step
-      # above does not run its Python tests (FIDIUS-T-0227).
+      - name: Run the catalog example
+        if: matrix.profile == 'dev'
+        run: cargo run -p fidius-examples --features catalog --example 11_catalog
+
+      # No crate of the workspace turns on `python` of fidius-host, so the test
+      # step does not run its Python tests (FIDIUS-T-0227).
       - name: Run Python-backend tests
         if: matrix.profile == 'dev'
         run: cargo test -p fidius-host --features python,async,streaming
@@ -200,3 +204,8 @@ jobs:
       # `--no-deps`: the other jobs lint the other crates.
       - run: cargo clippy --no-deps -p fidius-catalog --all-features --all-targets -- -D warnings
       - run: cargo test -p fidius-catalog --all-features
+      # The features of the facade, alone and together (FIDIUS-T-0237).
+      - run: cargo test -p fidius --features catalog
+      - run: cargo test -p fidius --features catalog-postgres
+      - run: cargo test -p fidius --features catalog-object-store
+      - run: cargo test -p fidius --all-features

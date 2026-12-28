@@ -32,7 +32,7 @@ fidius lets you define a Rust trait, annotate it with a macro, and get a compile
 | `fidius-core` | Descriptors, wire format, hashing, registry, metadata |
 | `fidius-macro` | Proc macros (`#[fidius::interface]`, `#[fidius::plugin]`) and IR |
 | `fidius-host` | Loading, calling, signing, arch detection, arena pool |
-| `fidius-catalog` | Storage for published plugins: index, bytes, file backend |
+| `fidius-catalog` | Plugin catalog: publish, store, verify and load plugins from authors |
 | `fidius-cli` | `fidius` command-line tool |
 | `fidius-test` | Test helpers (dylib fixtures, signing fixtures) |
 | `fidius-python` | Python plugin support |

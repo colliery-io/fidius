@@ -216,6 +216,15 @@ pub use fidius_host::{
     http_types, EgressDenied, EgressPolicy, ResponseDirective, TcpTarget, TlsRoots, TlsRootsError,
 };
 
+/// The plugin catalog: publish, store, verify and load plugins from authors.
+/// See the how-to page "Publish and Load Plugins with the Catalog".
+///
+/// The features `catalog-postgres` and `catalog-object-store` add the modules
+/// `postgres` and `object`. A plugin still needs the feature of its runtime:
+/// `wasm`, or `python` of `fidius-host`.
+#[cfg(feature = "catalog")]
+pub use fidius_catalog as catalog;
+
 // Re-export inventory so fidius_plugin_registry!() works via fidius_core
 pub use fidius_core::inventory;
 

@@ -65,3 +65,7 @@ required-features = ["object-store"]
 [[test]]
 name = "postgres"
 required-features = ["postgres"]
+
+[[test]]
+name = "each_backend"
+required-features = ["object-store", "postgres", "python", "wasm"]
