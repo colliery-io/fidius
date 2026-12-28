@@ -15,6 +15,9 @@ To upgrade:
 2. Add a `?` after `PluginHandle::from_loaded(..)` and
    `<Trait>Client::from_handle(..)`.
 3. Delete each call of `load_policy`.
+4. Give the entry module of each Python package its own name, and start the host
+   again to load a new version of one. Generate a stub from `fidius python-stub`
+   again when the host refused it.
 
 ### Removed
 
@@ -32,7 +35,8 @@ To upgrade:
 - `PluginHandle::from_loaded` gives a `Result<Self, LoadError>` (FIDIUS-T-0242).
   Add a `?`. `CdylibExecutor::from_loaded` and `from_loaded_with_config` do too.
 - `LoadError` has three new variants, `InterfaceNameMismatch`, `MethodMoved` and
-  `ConfigRefused`. A `match` with no `_` arm needs them.
+  `ConfigRefused`. A `match` with no `_` arm needs them. `PythonLoadError` has one,
+  `ModuleFromElsewhere`.
 
 ### Added
 
