@@ -462,6 +462,15 @@ impl BlobStore for ObjectBlobStore {
         Ok(bytes)
     }
 
+    async fn contains(&self, digest: &Digest) -> Result<bool, CatalogError> {
+        let path = self.path(digest)?;
+        match self.store.head(&path).await {
+            Ok(_) => Ok(true),
+            Err(StoreError::NotFound { .. }) => Ok(false),
+            Err(e) => Err(failed("read", &path)(e)),
+        }
+    }
+
     async fn delete(&self, digest: &Digest) -> Result<(), CatalogError> {
         delete(&*self.store, &self.path(digest)?).await
     }

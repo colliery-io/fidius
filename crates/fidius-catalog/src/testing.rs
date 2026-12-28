@@ -91,7 +91,9 @@ pub async fn test_blob_store(store: Arc<dyn BlobStore>, other: Arc<dyn BlobStore
     // Put, get, delete.
     let (digest, bytes) = blob("blob");
     assert_error!(store.get(&digest).await, CatalogError::BlobNotFound(_));
+    assert!(!store.contains(&digest).await.expect("contains"));
     store.put(&digest, bytes.clone()).await.expect("put");
+    assert!(other.contains(&digest).await.expect("contains"));
     assert_eq!(store.get(&digest).await.expect("get"), bytes);
     assert_eq!(other.get(&digest).await.expect("get by the other"), bytes);
 

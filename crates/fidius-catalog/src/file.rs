@@ -280,6 +280,11 @@ impl BlobStore for FileBlobStore {
         .await
     }
 
+    async fn contains(&self, digest: &Digest) -> Result<bool, CatalogError> {
+        let path = self.path(digest);
+        blocking(move || Ok(age(&path)?.is_some())).await
+    }
+
     async fn delete(&self, digest: &Digest) -> Result<(), CatalogError> {
         let (store, path) = (self.clone(), self.path(digest));
         blocking(move || {

@@ -65,11 +65,18 @@
   default, or `increasing` whole numbers, with `Catalog::set_versioning`. A
   strict package takes only a version that is higher than each earlier one. A
   removed version stays used: no publish can use it again.
+- `Catalog::publish_folder` and `publish_archive` publish a package, and
+  `add_build` adds a library that a builder compiled to a published version
+  (FIDIUS-T-0232). `Catalog::fetch` gives a builder the verified source.
 - `fidius_core::package::prepare_package`, the step that adds the Python
   dependencies, to call before a sign. Also `is_signed` and `PackChange`.
 
 ### Fixed
 
+- **An archive could unpack to more than the size limits** (FIDIUS-T-0232). The
+  size in a PAX record, or a very long name, was not counted, so a small `.fid`
+  could fill the disk or the memory. `unpack_package` also refuses an archive
+  with something beside the folder of the package.
 - **A Python plugin could run the code of another package** (FIDIUS-T-0254). When
   the entry modules of two packages had the same name, the second plugin ran the
   code of the first, with no error. This was also so for a new version of a

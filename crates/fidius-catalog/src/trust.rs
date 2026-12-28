@@ -18,6 +18,7 @@
 //! trusted: nothing here believes the index. Each check reads the bytes that
 //! will load, and compares them with what a trusted key signed.
 
+use std::fmt;
 use std::fs;
 use std::path::Path;
 
@@ -34,7 +35,7 @@ use crate::{CatalogError, Digest, Manifest, Name, PackageId};
 pub(crate) const BUILD_FORMAT: &str = "fidius-build-v1";
 
 /// The signature of the author, in the package folder.
-const PACKAGE_SIGNATURE: &str = "package.sig";
+pub(crate) const PACKAGE_SIGNATURE: &str = "package.sig";
 
 /// Signs with an Ed25519 key. The key can be in a key service: the catalog
 /// sees the signature only.
@@ -134,7 +135,7 @@ impl SignedBuild {
     }
 }
 
-async fn sign(signer: &dyn Signer, message: &[u8]) -> Result<Bytes, CatalogError> {
+pub(crate) async fn sign(signer: &dyn Signer, message: &[u8]) -> Result<Bytes, CatalogError> {
     let signature = signer.sign_message(message).await;
     let signature = signature.map_err(CatalogError::Signing)?;
     Ok(Bytes::copy_from_slice(&signature))
@@ -147,6 +148,17 @@ pub(crate) struct ExpectedBuild<'a> {
     pub(crate) id: &'a PackageId,
     pub(crate) platform: &'a str,
     pub(crate) abi_version: u32,
+}
+
+impl fmt::Display for ExpectedBuild<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            id,
+            platform,
+            abi_version,
+        } = self;
+        write!(f, "the build of {id} for {platform}, ABI {abi_version}")
+    }
 }
 
 /// The keys that a catalog trusts.
@@ -216,7 +228,7 @@ impl Trust {
             platform,
             abi_version,
         } = expected;
-        let what = || format!("the build of {id} for {platform}, ABI {abi_version}");
+        let what = || expected.to_string();
         self.verify(
             &self.builders,
             &build.json,
@@ -278,7 +290,7 @@ impl Trust {
 }
 
 /// Fail when a signed value is not the expected one.
-fn require<T: PartialEq + ToString + ?Sized>(
+pub(crate) fn require<T: PartialEq + ToString + ?Sized>(
     what: impl Fn() -> String,
     field: &'static str,
     expected: &T,

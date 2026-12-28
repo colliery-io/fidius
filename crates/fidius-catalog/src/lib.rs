@@ -45,11 +45,11 @@ mod name;
 pub mod object;
 #[cfg(feature = "postgres")]
 pub mod postgres;
+mod publish;
 mod record;
 mod storage;
 #[cfg(feature = "testing")]
 pub mod testing;
-#[allow(dead_code)] // Publish and load (FIDIUS-T-0232, FIDIUS-T-0233) use it.
 mod trust;
 mod versioning;
 
@@ -59,6 +59,7 @@ pub use entry::{BlobRef, Build, Entry, Listed, Manifest, Package, PackageId};
 pub use error::CatalogError;
 pub use file::{FileBlobStore, FileIndex};
 pub use name::{Name, PluginRef};
+pub use publish::{FetchedPackage, NewBuild, Publication};
 pub use storage::{BlobStore, CatalogIndex, Published};
 pub use trust::Signer;
 pub use versioning::{Scheme, Versioning};

@@ -39,6 +39,9 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
+# Archives that no pack makes, for the publish tests.
+bzip2 = { workspace = true }
+tar = { workspace = true }
 # `tokio`: a slow store, for the tests of changes at the same time.
 object_store = { version = "0.14", default-features = false, features = ["tokio"] }
 fidius-catalog = { path = ".", features = ["testing"] }
