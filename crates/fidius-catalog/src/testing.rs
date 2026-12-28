@@ -22,9 +22,10 @@
 //! leave entries and bytes in it, so do not use the storage of a live host.
 //! They must run on a tokio runtime.
 //!
-//! A suite cannot damage the storage from outside. So test two rules yourself:
-//! a [`BlobStore::get`] of changed bytes fails, and a broken entry is in the
-//! list with its reason.
+//! A suite cannot damage the storage from outside. So test three rules
+//! yourself: a [`BlobStore::get`] of changed bytes fails, a broken entry is in
+//! the list with its reason, and [`BlobStore::clean_up`] deletes what an
+//! unfinished write left.
 //!
 //! ```ignore
 //! #[tokio::test(flavor = "multi_thread")]

@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The two storage traits. `testing` tests their rules.
+//! The two storage traits. The module `testing` tests most of their rules, and
+//! names the others.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -47,6 +48,13 @@ pub trait BlobStore: Send + Sync {
     /// it cannot, a put between the two can lose its bytes, and the backend
     /// says so in its docs.
     async fn delete_older(&self, digest: &Digest, min_age: Duration) -> Result<bool, CatalogError>;
+
+    /// Delete what a write that never ended left in the store at least
+    /// `min_age` ago. A store that leaves nothing needs no code.
+    async fn clean_up(&self, min_age: Duration) -> Result<(), CatalogError> {
+        let _ = min_age;
+        Ok(())
+    }
 
     /// Each blob in the store.
     async fn list(&self) -> Result<Vec<BlobRef>, CatalogError>;
@@ -105,7 +113,8 @@ pub trait CatalogIndex: Send + Sync {
     /// [`CatalogError::VersionActive`].
     async fn remove(&self, id: &PackageId) -> Result<(), CatalogError>;
 
-    /// Each blob that an entry of any namespace needs. It fails when an entry
-    /// cannot be read, because the blobs of that entry are then not known.
+    /// Each blob that an entry of any namespace needs. A prune deletes the
+    /// others. So it fails when it cannot read an entry, and when the index is
+    /// not there, if the backend can tell that from an empty one.
     async fn blobs_in_use(&self) -> Result<BTreeSet<Digest>, CatalogError>;
 }

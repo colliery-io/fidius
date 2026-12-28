@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The storage of the fidius plugin catalog. It has two parts, and each one
-//! has its own trait:
+//! The fidius plugin catalog. A [`Catalog`] manages the plugins of one
+//! namespace.
+//!
+//! The storage has two parts, and each one has its own trait:
 //!
 //! - [`CatalogIndex`]: which packages and versions exist, and which version is
 //!   active.
@@ -29,16 +31,20 @@
 //!
 //! The traits are async. The file backend needs a tokio runtime.
 
+mod cache;
+mod catalog;
 mod digest;
 mod entry;
 mod error;
 mod file;
+mod files;
 mod name;
 mod record;
 mod storage;
 #[cfg(feature = "testing")]
 pub mod testing;
 
+pub use catalog::{Catalog, CatalogBuilder, ListFilter};
 pub use digest::Digest;
 pub use entry::{BlobRef, Build, Entry, Listed, Manifest, PackageId};
 pub use error::CatalogError;

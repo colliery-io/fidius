@@ -20,6 +20,13 @@ use crate::{Digest, PackageId};
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CatalogError {
+    /// A setting that the catalog needs.
+    #[error("the catalog needs the setting '{setting}'")]
+    MissingSetting {
+        /// The method of the builder.
+        setting: &'static str,
+    },
+
     /// A name that a namespace, a package, a version or a plugin cannot have.
     #[error("invalid name '{name}': {reason}")]
     InvalidName {
