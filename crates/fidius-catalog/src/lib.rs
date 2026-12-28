@@ -23,8 +23,9 @@
 //!   host can use it alone.
 //!
 //! [`FileIndex`] and [`FileBlobStore`] keep them in local folders. The feature
-//! `postgres` has the module `postgres`. A host can write its own backend and
-//! test it with the suite in `testing` (feature `testing`).
+//! `postgres` adds the module `postgres`, and the feature `object-store` the
+//! module `object`. A host can write its own backend and test it with the suite
+//! in `testing` (feature `testing`).
 //!
 //! Storage is not trusted: a backend moves bytes, and it does not decide what
 //! may run.
@@ -39,6 +40,8 @@ mod error;
 mod file;
 mod files;
 mod name;
+#[cfg(feature = "object-store")]
+pub mod object;
 #[cfg(feature = "postgres")]
 pub mod postgres;
 mod record;

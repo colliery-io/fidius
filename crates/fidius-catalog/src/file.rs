@@ -31,19 +31,14 @@ use crate::files::{
     age, blocking, delete_file, failed, lock, make_dir, persist, read_dir, write_temporary,
     TEMPORARY,
 };
-use crate::record::{decode_name, encode_name, PackageRecord};
+use crate::record::{
+    blobs_of_packages, decode_name, decode_namespace, encode_name, list_packages, PackageRecord,
+    StoredPackage,
+};
 use crate::{
     BlobRef, BlobStore, Build, CatalogError, CatalogIndex, Digest, Entry, Listed, Name, PackageId,
     Published,
 };
-
-/// One file of the index.
-struct StoredPackage {
-    /// The name of the package, or the file name when it is not of a package.
-    name: String,
-    /// What the file has, or why it cannot be read.
-    record: Result<(Name, PackageRecord), String>,
-}
 
 /// A [`CatalogIndex`] in a local folder: one JSON file for each package.
 ///
@@ -151,23 +146,7 @@ impl CatalogIndex for FileIndex {
 
     async fn list(&self, namespace: &Name) -> Result<Vec<Listed>, CatalogError> {
         let (index, namespace) = (self.clone(), namespace.clone());
-        blocking(move || {
-            let mut list = Vec::new();
-            for StoredPackage { name, record } in index.packages(&namespace)? {
-                match record {
-                    Ok((name, record)) => list.extend(record.list(&namespace, &name)),
-                    Err(reason) => list.push(Listed {
-                        name,
-                        version: None,
-                        active: false,
-                        entry: Err(reason),
-                    }),
-                }
-            }
-            list.sort_by(|a, b| (&a.name, &a.version).cmp(&(&b.name, &b.version)));
-            Ok(list)
-        })
-        .await
+        blocking(move || Ok(list_packages(index.packages(&namespace)?, &namespace))).await
     }
 
     async fn resolve(
@@ -223,19 +202,8 @@ impl CatalogIndex for FileIndex {
             let _lock = lock(&index.dir)?;
             let mut blobs = BTreeSet::new();
             for (dir, path) in read_dir(&index.dir)? {
-                let broken = |name, reason| CatalogError::BrokenEntry {
-                    namespace: dir.clone(),
-                    name,
-                    reason,
-                };
-                let Some(namespace) = decode_name(&dir) else {
-                    let reason = format!("{} is not of the index", path.display());
-                    return Err(broken(String::new(), reason));
-                };
-                for StoredPackage { name, record } in index.packages(&namespace)? {
-                    let (name, record) = record.map_err(|reason| broken(name, reason))?;
-                    record.blobs(&namespace, &name, &mut blobs)?;
-                }
+                let namespace = decode_namespace(&dir, &path.display().to_string())?;
+                blobs_of_packages(index.packages(&namespace)?, &namespace, &mut blobs)?;
             }
             Ok(blobs)
         })

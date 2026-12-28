@@ -30,7 +30,16 @@ pub(crate) struct PackageRecord {
     active: Option<Name>,
     /// Not parsed, so that a broken entry does not hide the others.
     versions: BTreeMap<Name, serde_json::Value>,
+    /// The random identifiers of the last writes, for a storage that can lose
+    /// the answer to a write.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recent_writes: Vec<String>,
 }
+
+/// How many identifiers a record keeps. A client looks for its own one right
+/// after the write.
+#[cfg(feature = "object-store")]
+const RECENT_WRITES: usize = 32;
 
 impl PackageRecord {
     pub(crate) fn new() -> Self {
@@ -38,7 +47,22 @@ impl PackageRecord {
             format: FORMAT.to_string(),
             active: None,
             versions: BTreeMap::new(),
+            recent_writes: Vec::new(),
         }
+    }
+
+    /// Mark the record with the identifier of the next write.
+    #[cfg(feature = "object-store")]
+    pub(crate) fn mark_write(&mut self, id: &str) {
+        self.recent_writes.push(id.to_string());
+        let old = self.recent_writes.len().saturating_sub(RECENT_WRITES);
+        self.recent_writes.drain(..old);
+    }
+
+    /// If the write with this identifier is in the record.
+    #[cfg(feature = "object-store")]
+    pub(crate) fn has_write(&self, id: &str) -> bool {
+        self.recent_writes.iter().any(|write| write == id)
     }
 
     pub(crate) fn from_json(json: &[u8]) -> Result<Self, String> {
@@ -205,7 +229,61 @@ fn version_not_found(id: &PackageId) -> CatalogError {
     }
 }
 
-/// A name as one part of a path. Lowercase letters,
+/// One document of an index.
+pub(crate) struct StoredPackage {
+    /// The name of the package, or the name of the document when it is not of a
+    /// package.
+    pub(crate) name: String,
+    /// What the document has, or why it cannot be read.
+    pub(crate) record: Result<(Name, PackageRecord), String>,
+}
+
+/// The lines of a list, from each document of a namespace.
+pub(crate) fn list_packages(packages: Vec<StoredPackage>, namespace: &Name) -> Vec<Listed> {
+    let mut list = Vec::new();
+    for StoredPackage { name, record } in packages {
+        match record {
+            Ok((name, record)) => list.extend(record.list(namespace, &name)),
+            Err(reason) => list.push(Listed {
+                name,
+                version: None,
+                active: false,
+                entry: Err(reason),
+            }),
+        }
+    }
+    list.sort_by(|a, b| (&a.name, &a.version).cmp(&(&b.name, &b.version)));
+    list
+}
+
+/// Add the blobs of each entry of a namespace to `blobs`. Fails at a broken
+/// document or entry.
+pub(crate) fn blobs_of_packages(
+    packages: Vec<StoredPackage>,
+    namespace: &Name,
+    blobs: &mut BTreeSet<Digest>,
+) -> Result<(), CatalogError> {
+    for StoredPackage { name, record } in packages {
+        let (name, record) = record.map_err(|reason| CatalogError::BrokenEntry {
+            namespace: namespace.to_string(),
+            name,
+            reason,
+        })?;
+        record.blobs(namespace, &name, blobs)?;
+    }
+    Ok(())
+}
+
+/// The namespace of a folder of the index.
+pub(crate) fn decode_namespace(folder: &str, path: &str) -> Result<Name, CatalogError> {
+    decode_name(folder).ok_or_else(|| CatalogError::BrokenEntry {
+        namespace: folder.to_string(),
+        name: String::new(),
+        reason: format!("{path} is not of the index"),
+    })
+}
+
+/// A name as one part of a path or of an object key. Lowercase letters,
 /// digits, `-`, `_` and inner dots stay; each other byte becomes `%XX`. So two
 /// names stay different on a file system that ignores case or changes Unicode
 /// forms, and no part starts with a dot.

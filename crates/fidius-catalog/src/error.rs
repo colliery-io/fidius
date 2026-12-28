@@ -142,6 +142,13 @@ pub enum CatalogError {
         name: String,
     },
 
+    /// The object store does not write on a condition, or ignores it.
+    #[error(
+        "the object store has no conditional writes, so two clients could undo the changes of \
+         each other: use a store that has them, or a different index"
+    )]
+    NoConditionalWrites,
+
     /// A newer fidius made the tables. This one does not know them.
     #[error(
         "the tables of the catalog have version {found}; this fidius knows {known}: update it"

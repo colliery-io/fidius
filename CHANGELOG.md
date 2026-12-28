@@ -53,6 +53,9 @@
 - The feature `postgres` of `fidius-catalog`: the index and the bytes in
   Postgres, and the migration for their tables (FIDIUS-T-0235). It takes a
   `deadpool-diesel` 0.7 pool.
+- The feature `object-store` of `fidius-catalog`: the index and the bytes in S3,
+  Google Cloud Storage, Azure or another object store (FIDIUS-T-0236). The host
+  gives an `object_store` 0.14 client.
 - `fidius_python::load_python_plugin_exact`.
 - `fidius_core::package::prepare_package`, the step that adds the Python
   dependencies, to call before a sign. Also `is_signed` and `PackChange`.

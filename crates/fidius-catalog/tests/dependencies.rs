@@ -17,7 +17,7 @@
 use std::process::Command;
 
 #[test]
-fn the_default_build_has_no_database_client() {
+fn the_default_build_has_no_storage_client() {
     let output = Command::new(env!("CARGO"))
         .args(["tree", "-p", "fidius-catalog", "--edges", "normal"])
         .args(["--prefix", "none", "--format", "{p}"])
@@ -27,7 +27,7 @@ fn the_default_build_has_no_database_client() {
     assert!(output.status.success(), "{output:?}");
     let tree = String::from_utf8(output.stdout).unwrap();
     assert!(tree.contains("fidius-core "), "{tree}");
-    for name in ["diesel", "deadpool", "pq-sys"] {
+    for name in ["diesel", "deadpool", "pq-sys", "object_store", "reqwest"] {
         assert!(!tree.contains(name), "{name} is in the tree:\n{tree}");
     }
 }
