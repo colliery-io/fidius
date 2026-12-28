@@ -87,6 +87,21 @@ def greet(name: str) -> str:
     return f"Hello, {name}!"
 ```
 
+### How values look in Python
+
+| Rust | Python |
+|---|---|
+| numbers, `bool`, `String` | `int`, `float`, `bool`, `str` |
+| `Vec`, a tuple | `list` |
+| a map with text keys, a struct | `dict` |
+| `Option`: `None`, `Some(x)` | `None`, `x` |
+| an enum case with no value, `Dot` | `{"Dot": None}`, or `"Dot"` in a result |
+| an enum case with a value, `Circle(3)` | `{"Circle": 3}` |
+| an enum case with two values, `Pair(1, 2)` | `{"Pair": [1, 2]}` |
+| an enum case with fields, `Rect { width: 4 }` | `{"Rect": {"width": 4}}` |
+
+`None` always means no value: `Some(None)` and `Some(())` come back as `None`.
+
 ## Step 2: Write the manifest
 
 Create `my-greeter-py/package.toml`:

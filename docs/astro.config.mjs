@@ -43,6 +43,7 @@ export default defineConfig({
 						{ label: 'Scaffold a Project', slug: 'how-to/scaffold-project' },
 						{ label: 'Test Plugins', slug: 'how-to/test-plugins' },
 						{ label: 'Run the Soak Test', slug: 'how-to/soak-test' },
+						{ label: 'Add a Behaviour Scenario', slug: 'how-to/behaviour-features' },
 						{ label: 'Method Metadata', slug: 'how-to/method-metadata' },
 						{ label: 'Async Methods', slug: 'how-to/async-methods' },
 						{ label: 'Multiple Plugins per Dylib', slug: 'how-to/multiple-plugins-per-dylib' },
