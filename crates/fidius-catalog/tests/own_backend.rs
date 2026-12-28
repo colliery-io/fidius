@@ -136,13 +136,12 @@ impl CatalogIndex for MemoryIndex {
                 published: old.digest,
                 offered: entry.digest,
             }),
-            None if package.removed.contains(&id.version) => Err(CatalogError::VersionRemoved {
-                id: Box::new(id.clone()),
-            }),
             None => {
-                let earlier = package.versions.keys().chain(&package.removed);
-                let earlier = earlier.map(Name::as_str);
-                package.versioning.check_new(id, earlier)?;
+                package.versioning.check_new(
+                    id,
+                    package.versions.keys().map(Name::as_str),
+                    package.removed.iter().map(Name::as_str),
+                )?;
                 package.versions.insert(id.version.clone(), entry.clone());
                 Ok(Published::New)
             }

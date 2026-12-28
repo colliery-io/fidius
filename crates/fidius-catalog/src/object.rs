@@ -75,8 +75,7 @@ use object_store::{
 use tokio::sync::OnceCell;
 
 use crate::record::{
-    blobs_of_packages, decode_name, decode_namespace, encode_name, list_packages, PackageRecord,
-    StoredPackage,
+    decode_name, decode_namespace, encode_name, list_packages, InUse, PackageRecord, StoredPackage,
 };
 use crate::{
     BlobRef, BlobStore, Build, CatalogError, CatalogIndex, Digest, Entry, Listed, Name, Package,
@@ -407,19 +406,13 @@ impl CatalogIndex for ObjectIndex {
         let dir = object_path(&self.prefix, &["index"])?;
         let found = self.store.list_with_delimiter(Some(&dir)).await;
         let found = found.map_err(failed("list", &dir))?;
-        // No change deletes the object of a package. So an index with none was
-        // never used: a wrong prefix must not look like an empty index.
-        if found.common_prefixes.is_empty() {
-            let missing = format!("no package was ever published under {dir}");
-            return Err(CatalogError::storage("read the index", missing));
-        }
-        let mut blobs = BTreeSet::new();
+        let mut in_use = InUse::default();
         for path in &found.common_prefixes {
             let folder = path.filename().unwrap_or_default();
             let namespace = decode_namespace(folder, path.as_ref())?;
-            blobs_of_packages(self.records(&namespace).await?, &namespace, &mut blobs)?;
+            in_use.add(self.records(&namespace).await?, &namespace)?;
         }
-        Ok(blobs)
+        in_use.blobs(dir.as_ref())
     }
 }
 

@@ -45,7 +45,7 @@ use diesel::sql_types::{BigInt, Binary, Bool, Double, Integer, Text};
 
 use crate::{
     BlobRef, BlobStore, Build, CatalogError, CatalogIndex, Digest, Entry, Listed, Name, Package,
-    PackageId, Published, Scheme, Versioning,
+    PackageId, Published, Versioning,
 };
 
 /// Each migration, in order. A published one never changes. `{schema}` is the
@@ -344,7 +344,7 @@ fn lock_package(
     namespace: &Name,
     name: &Name,
 ) -> Result<Versioning, Failure> {
-    // There must be a row to lock. When the transaction fails, it goes again.
+    // There must be a row to lock. A failed transaction also undoes this.
     let default = Versioning::default();
     diesel::sql_query(format!(
         "INSERT INTO {schema}.fidius_catalog_packages (namespace, name, scheme, strict)
@@ -384,20 +384,16 @@ fn read_versioning(
     let Some(Rules { scheme, strict }) = rules else {
         return Ok(Versioning::default());
     };
-    let known = [Scheme::Semver, Scheme::Increasing];
-    let scheme = known
-        .into_iter()
-        .find(|known| known.to_string() == scheme)
-        .ok_or_else(|| CatalogError::BrokenEntry {
-            namespace: namespace.to_string(),
-            name: name.to_string(),
-            reason: format!("this fidius does not know the version scheme '{scheme}'"),
-        })?;
+    let scheme = serde_json::from_value(scheme.into()).map_err(|e| CatalogError::BrokenEntry {
+        namespace: namespace.to_string(),
+        name: name.to_string(),
+        reason: format!("its version scheme: {e}"),
+    })?;
     Ok(Versioning { scheme, strict })
 }
 
 #[derive(QueryableByName)]
-struct Earlier {
+struct Version {
     #[diesel(sql_type = Text)]
     version: String,
     #[diesel(sql_type = Bool)]
@@ -405,12 +401,29 @@ struct Earlier {
 }
 
 /// Each published and each removed version of a package.
-fn earlier_versions(
+struct Versions(Vec<Version>);
+
+impl Versions {
+    fn published(&self) -> impl Iterator<Item = &str> {
+        self.with_removed(false)
+    }
+
+    fn removed(&self) -> impl Iterator<Item = &str> {
+        self.with_removed(true)
+    }
+
+    fn with_removed(&self, removed: bool) -> impl Iterator<Item = &str> {
+        let versions = self.0.iter().filter(move |v| v.removed == removed);
+        versions.map(|v| v.version.as_str())
+    }
+}
+
+fn all_versions(
     connection: &mut PgConnection,
     schema: &str,
     namespace: &Name,
     name: &Name,
-) -> Result<Vec<Earlier>, DieselError> {
+) -> Result<Versions, DieselError> {
     diesel::sql_query(format!(
         "SELECT version, false AS removed FROM {schema}.fidius_catalog_versions
          WHERE namespace = $1 AND name = $2
@@ -421,6 +434,7 @@ fn earlier_versions(
     .bind::<Text, _>(namespace.as_str())
     .bind::<Text, _>(name.as_str())
     .load(connection)
+    .map(Versions)
 }
 
 /// Fail when the package has no version.
@@ -472,17 +486,8 @@ impl CatalogIndex for PostgresIndex {
                     }
                     .into());
                 }
-                let earlier = earlier_versions(connection, schema, &id.namespace, &id.name)?;
-                if earlier
-                    .iter()
-                    .any(|v| v.removed && v.version == id.version.as_str())
-                {
-                    return Err(CatalogError::VersionRemoved {
-                        id: Box::new(id.clone()),
-                    }
-                    .into());
-                }
-                versioning.check_new(id, earlier.iter().map(|v| v.version.as_str()))?;
+                let versions = all_versions(connection, schema, &id.namespace, &id.name)?;
+                versioning.check_new(id, versions.published(), versions.removed())?;
                 with_id(
                     format!(
                         "INSERT INTO {schema}.fidius_catalog_versions
@@ -651,6 +656,9 @@ impl CatalogIndex for PostgresIndex {
         let (namespace, name) = (namespace.clone(), name.clone());
         self.0
             .run("read a package", move |connection, schema| {
+                // One snapshot for both queries: the rules and the versions
+                // must be of the same moment.
+                connection.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")?;
                 let versioning = read_versioning(connection, schema, &namespace, &name, "")?;
                 let rows: Vec<Row> = diesel::sql_query(format!(
                     "{} WHERE v.namespace = $1 AND v.name = $2
@@ -678,9 +686,8 @@ impl CatalogIndex for PostgresIndex {
         self.0
             .run("set the version rules", move |connection, schema| {
                 lock_package(connection, schema, &namespace, &name)?;
-                let versions = earlier_versions(connection, schema, &namespace, &name)?;
-                let published = versions.iter().filter(|v| !v.removed);
-                versioning.check_published(&name, published.map(|v| v.version.as_str()))?;
+                let versions = all_versions(connection, schema, &namespace, &name)?;
+                versioning.check_published(&name, versions.published())?;
                 diesel::sql_query(format!(
                     "UPDATE {schema}.fidius_catalog_packages SET scheme = $3, strict = $4
                      WHERE namespace = $1 AND name = $2"

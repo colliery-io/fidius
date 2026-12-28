@@ -32,8 +32,7 @@ use crate::files::{
     TEMPORARY,
 };
 use crate::record::{
-    blobs_of_packages, decode_name, decode_namespace, encode_name, list_packages, PackageRecord,
-    StoredPackage,
+    decode_name, decode_namespace, encode_name, list_packages, InUse, PackageRecord, StoredPackage,
 };
 use crate::{
     BlobRef, BlobStore, Build, CatalogError, CatalogIndex, Digest, Entry, Listed, Name, Package,
@@ -210,20 +209,20 @@ impl CatalogIndex for FileIndex {
     async fn blobs_in_use(&self) -> Result<BTreeSet<Digest>, CatalogError> {
         let index = self.clone();
         blocking(move || {
-            // With no folder, each blob would look unused: a wrong path or a
-            // volume that is not mounted must not empty the store.
+            // `lock` would make the folder. A wrong path or a volume that is
+            // not mounted must stay as it is.
             if !index.dir.is_dir() {
                 let missing = std::io::Error::from(ErrorKind::NotFound);
                 return Err(failed("read", &index.dir)(missing));
             }
             // A scan of a folder can miss a file that a write replaces.
             let _lock = lock(&index.dir)?;
-            let mut blobs = BTreeSet::new();
+            let mut in_use = InUse::default();
             for (dir, path) in read_dir(&index.dir)? {
                 let namespace = decode_namespace(&dir, &path.display().to_string())?;
-                blobs_of_packages(index.packages(&namespace)?, &namespace, &mut blobs)?;
+                in_use.add(index.packages(&namespace)?, &namespace)?;
             }
-            Ok(blobs)
+            in_use.blobs(&index.dir.display().to_string())
         })
         .await
     }

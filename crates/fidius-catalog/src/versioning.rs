@@ -48,22 +48,24 @@ impl fmt::Display for Scheme {
 ///
 /// The default is semver, not strict.
 ///
-/// No signature covers these rules. A person who can write to the storage can
-/// change them, as they can change the active version.
+/// No signature covers these rules, or the list of the removed versions. A
+/// person who can write to the storage can change them, as they can change the
+/// active version.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Versioning {
     /// How a version looks.
     pub scheme: Scheme,
     /// If a new version must be higher than each earlier one, also than the
-    /// removed ones. For semver this also refuses a fix for an old line, such
-    /// as `1.2.5` after `2.0.0`.
+    /// removed ones. A removed version that does not fit the scheme, from
+    /// before a change of the scheme, does not count. For semver, strict also
+    /// refuses a fix for an old line, such as `1.2.5` after `2.0.0`.
     #[serde(default)]
     pub strict: bool,
 }
 
 /// The place of a version in the order of its scheme.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Rank {
+enum Rank {
     Semver(semver::Version),
     Increasing(u64),
 }
@@ -94,7 +96,7 @@ impl Versioning {
     }
 
     /// `None` when the version does not fit the scheme.
-    pub(crate) fn rank(&self, version: &str) -> Option<Rank> {
+    fn rank(&self, version: &str) -> Option<Rank> {
         match self.scheme {
             Scheme::Semver => semver::Version::parse(version).ok().map(Rank::Semver),
             Scheme::Increasing => {
@@ -114,21 +116,31 @@ impl Versioning {
             })
     }
 
-    /// Check a version that the package does not have. For a
+    /// Check a version that is not published. For a
     /// [`CatalogIndex`](crate::CatalogIndex), in the step that adds it.
-    /// `earlier` has each published and each removed version.
+    /// `published` and `removed` have each version of the package. It fails
+    /// with [`CatalogError::VersionRemoved`], [`CatalogError::VersionScheme`]
+    /// or [`CatalogError::VersionNotHigher`].
     pub fn check_new<'a>(
         &self,
         id: &PackageId,
-        earlier: impl IntoIterator<Item = &'a str>,
+        published: impl IntoIterator<Item = &'a str>,
+        removed: impl IntoIterator<Item = &'a str>,
     ) -> Result<(), CatalogError> {
+        let removed: Vec<_> = removed.into_iter().collect();
+        if removed.contains(&id.version.as_str()) {
+            return Err(CatalogError::VersionRemoved {
+                id: Box::new(id.clone()),
+            });
+        }
         let new = self.require_rank(&id.name, id.version.as_str())?;
         if !self.strict {
             return Ok(());
         }
         // A removed version can be of an earlier scheme: it has no place here.
-        let ranks = earlier
+        let ranks = published
             .into_iter()
+            .chain(removed)
             .filter_map(|version| Some((self.rank(version)?, version)));
         match ranks.max() {
             Some((highest, version)) if new <= highest => Err(CatalogError::VersionNotHigher {
@@ -180,10 +192,10 @@ mod tests {
             ),
         ] {
             for version in good {
-                versioning.check_new(&id(version), []).unwrap();
+                versioning.check_new(&id(version), [], []).unwrap();
             }
             for version in bad {
-                let e = versioning.check_new(&id(version), []).unwrap_err();
+                let e = versioning.check_new(&id(version), [], []).unwrap_err();
                 assert!(matches!(e, CatalogError::VersionScheme { .. }), "{e}");
                 let text = e.to_string();
                 assert!(text.contains(version), "{text}");
@@ -209,16 +221,23 @@ mod tests {
     #[test]
     fn strict_needs_a_higher_version() {
         let strict = Versioning::increasing().strict();
-        strict.check_new(&id("11"), ["9", "10", "1.0.0"]).unwrap();
-        for version in ["9", "10"] {
-            let e = strict.check_new(&id(version), ["10", "2"]).unwrap_err();
+        let check = |version: &str| strict.check_new(&id(version), ["9", "12"], ["10", "1.0.0"]);
+        check("13").unwrap();
+        for version in ["8", "11"] {
+            let e = check(version).unwrap_err();
             assert!(
-                matches!(&e, CatalogError::VersionNotHigher { highest, .. } if highest == "10"),
+                matches!(&e, CatalogError::VersionNotHigher { highest, .. } if highest == "12"),
                 "{e}"
             );
         }
-        Versioning::increasing()
-            .check_new(&id("9"), ["10"])
-            .unwrap();
+        let e = strict.check_new(&id("9"), ["2"], ["10"]).unwrap_err();
+        assert!(e.to_string().contains("version 10"), "{e}");
+        let loose = Versioning::increasing();
+        loose.check_new(&id("9"), ["12"], ["10"]).unwrap();
+        // A removed version, whatever the rules are.
+        for versioning in [strict, loose, Versioning::semver()] {
+            let e = versioning.check_new(&id("10"), ["9"], ["10"]).unwrap_err();
+            assert!(matches!(e, CatalogError::VersionRemoved { .. }), "{e}");
+        }
     }
 }

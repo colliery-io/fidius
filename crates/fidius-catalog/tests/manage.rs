@@ -279,6 +279,22 @@ async fn a_package_has_version_rules() {
     assert!(matches!(e, CatalogError::InvalidName { .. }), "{e}");
 }
 
+/// Version rules make a document in the index. With a wrong path, that must not
+/// look like an index that uses no bytes.
+#[tokio::test]
+async fn a_prune_of_an_index_with_only_version_rules_fails() {
+    let f = Fixture::new();
+    let (digest, bytes) = (Digest::of(b"used"), Bytes::from_static(b"used"));
+    f.blobs.put(&digest, bytes).await.unwrap();
+    f.make_old(&digest);
+    let catalog = f.catalog("ns");
+    let rules = Versioning::increasing();
+    catalog.set_versioning("blur", rules).await.unwrap();
+    let e = catalog.prune(HOUR).await.unwrap_err();
+    assert!(e.to_string().contains("ever published"), "{e}");
+    assert!(f.has(&digest).await);
+}
+
 #[tokio::test]
 async fn a_prune_deletes_only_what_no_namespace_uses() {
     let f = Fixture::new();
