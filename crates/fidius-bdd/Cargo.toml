@@ -15,9 +15,11 @@ suite = [
     "dep:bzip2",
     "dep:cucumber",
     "dep:ed25519-dalek",
+    "dep:explorer",
     "dep:fidius-core",
     "dep:fidius-host",
     "dep:fidius-test",
+    "dep:http",
     "dep:marked",
     "dep:order",
     "dep:serde",
@@ -35,10 +37,12 @@ host = []
 bzip2 = { workspace = true, optional = true }
 cucumber = { version = "0.23", optional = true }
 ed25519-dalek = { workspace = true, optional = true }
-fidius = { path = "../fidius", features = ["host"], optional = true }
+explorer = { path = "../../tests/bdd/explorer", features = ["host"], optional = true }
+fidius = { path = "../fidius", features = ["host", "async"], optional = true }
 fidius-core = { path = "../fidius-core", optional = true }
-fidius-host = { path = "../fidius-host", features = ["python", "wasm"], optional = true }
+fidius-host = { path = "../fidius-host", features = ["async", "python", "wasm"], optional = true }
 fidius-test = { path = "../fidius-test", optional = true }
+http = { version = "1", optional = true }
 marked = { path = "../../tests/bdd/marked", features = ["host"], optional = true }
 order = { path = "../../tests/bdd/order", features = ["host"], optional = true }
 serde_json = { workspace = true, optional = true }
@@ -46,7 +50,7 @@ speaker = { path = "../../tests/bdd/speaker", features = ["host"], optional = tr
 serde = { workspace = true, optional = true }
 tar = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
-tokio = { workspace = true, features = ["macros"], optional = true }
+tokio = { workspace = true, features = ["macros", "time"], optional = true }
 
 [[test]]
 name = "bdd"

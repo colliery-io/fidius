@@ -17,6 +17,7 @@
 mod calling;
 mod driver;
 mod evolving;
+mod limits;
 mod packages;
 mod trust;
 
@@ -43,6 +44,7 @@ pub struct Host {
     pub evolving: evolving::State,
     pub trust: trust::State,
     pub packages: packages::State,
+    pub limits: limits::State,
 }
 
 impl Host {
@@ -53,14 +55,17 @@ impl Host {
             evolving: evolving::State::default(),
             trust: trust::State::default(),
             packages: packages::State::default(),
+            limits: limits::State::default(),
         }
     }
 }
 
-/// Two features have this step.
+/// Several features have this step.
 #[cucumber::when("the host loads it")]
 fn the_host_loads_it(host: &mut Host) {
-    if host.packages.is_ready() {
+    if host.limits.is_ready() {
+        limits::the_host_loads_it(host);
+    } else if host.packages.is_ready() {
         packages::the_host_loads_it(host);
     } else if host.trust.is_ready() {
         trust::the_host_loads_it(host);
