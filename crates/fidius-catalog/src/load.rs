@@ -27,6 +27,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bytes::Bytes;
 use fidius_core::descriptor::ABI_VERSION;
 use fidius_core::package::{load_manifest_untyped, PackageRuntime};
+use fidius_host::loader::load_library;
+use fidius_host::types::PluginRuntimeKind;
 use fidius_host::{LoadError, LoadOptions, TypedClient};
 
 use crate::cache::Hold;
@@ -74,6 +76,25 @@ fn claim_python(id: &PackageId, digest: Digest) -> Result<(), CatalogError> {
         wanted: Box::new(id.clone()),
         loaded: version.to_string(),
     })
+}
+
+/// A version to load, and its entry.
+pub(crate) struct Wanted {
+    /// What was asked for. With no version in the name, the index gave it.
+    pub(crate) id: PackageId,
+    /// The plugin in the package. `None`: the only one.
+    pub(crate) plugin: Option<Name>,
+    entry: Entry,
+}
+
+/// A loaded plugin.
+pub(crate) struct Opened<C> {
+    pub(crate) client: C,
+    /// The name that the plugin gives itself.
+    pub(crate) plugin: String,
+    /// If the package has no other plugin, so that its name is not necessary.
+    pub(crate) only: bool,
+    pub(crate) runtime: PluginRuntimeKind,
 }
 
 fn library_file() -> String {
@@ -125,17 +146,8 @@ impl Catalog {
         plugin: &str,
         options: LoadOptions,
     ) -> Result<C, CatalogError> {
-        let PluginRef {
-            package,
-            version,
-            plugin,
-        } = plugin.parse()?;
-        let entry = self
-            .index
-            .resolve(&self.namespace, &package, version.as_ref())
-            .await?;
-        let version = version.unwrap_or_else(|| entry.id.version.clone());
-        self.open(package, version, plugin, entry, options).await
+        let wanted = self.find(plugin).await?;
+        Ok(self.open(wanted, options).await?.client)
     }
 
     /// Load the latest version of a plugin, with no options. See
@@ -163,6 +175,27 @@ impl Catalog {
         plugin: &str,
         options: LoadOptions,
     ) -> Result<C, CatalogError> {
+        let wanted = self.find_latest(plugin).await?;
+        Ok(self.open(wanted, options).await?.client)
+    }
+
+    /// The version that `plugin` names, or the active one.
+    pub(crate) async fn find(&self, plugin: &str) -> Result<Wanted, CatalogError> {
+        let PluginRef {
+            package,
+            version,
+            plugin,
+        } = plugin.parse()?;
+        let index = &self.index;
+        let entry = index
+            .resolve(&self.namespace, &package, version.as_ref())
+            .await?;
+        let version = version.unwrap_or_else(|| entry.id.version.clone());
+        Ok(self.wanted(package, version, plugin, entry))
+    }
+
+    /// The latest version of `plugin`, which must not name a version.
+    pub(crate) async fn find_latest(&self, plugin: &str) -> Result<Wanted, CatalogError> {
         let PluginRef {
             package,
             version,
@@ -177,23 +210,24 @@ impl Catalog {
         let versions = self.index.package(&self.namespace, &package).await?;
         let entry = latest(&self.namespace, &package, versions)?;
         let version = entry.id.version.clone();
-        self.open(package, version, inner, entry, options).await
+        Ok(self.wanted(package, version, inner, entry))
     }
 
-    /// Load a version that was asked for, from its entry.
-    async fn open<C: TypedClient>(
-        &self,
-        name: Name,
-        version: Name,
-        plugin: Option<Name>,
-        entry: Entry,
-        options: LoadOptions,
-    ) -> Result<C, CatalogError> {
+    fn wanted(&self, name: Name, version: Name, plugin: Option<Name>, entry: Entry) -> Wanted {
         let id = PackageId {
             namespace: self.namespace.clone(),
             name,
             version,
         };
+        Wanted { id, plugin, entry }
+    }
+
+    /// Fetch, verify and load.
+    pub(crate) async fn open<C: TypedClient>(
+        &self,
+        Wanted { id, plugin, entry }: Wanted,
+        options: LoadOptions,
+    ) -> Result<Opened<C>, CatalogError> {
         let (path, hold) = match entry.runtime() {
             PackageRuntime::Rust => self.library(&id, &entry).await?,
             _ => self.package(&id, &entry).await?,
@@ -202,12 +236,20 @@ impl Catalog {
         let interface = C::interface();
         let host = Arc::clone(&self.host);
         let options = options.sealed();
-        let handle = blocking(move || {
+        let (handle, only) = blocking(move || {
+            // A Python or WASM package has one plugin.
+            let mut only = true;
             if path.is_dir() {
                 let manifest = load_manifest_untyped(&path).map_err(CatalogError::Package)?;
                 if manifest.package.runtime() == PackageRuntime::Python {
                     claim_python(&id, entry.digest)?;
                 }
+            } else {
+                only = load_library(&path)
+                    .map_err(CatalogError::Load)?
+                    .plugins
+                    .len()
+                    == 1;
             }
             let plugin = plugin.as_ref().map(|name| name.as_str());
             let handle = host
@@ -215,10 +257,16 @@ impl Catalog {
                 .map_err(|e| load_error(&id, e))?;
             // Until the process ends: Python imports files also later.
             hold.keep();
-            Ok(handle)
+            Ok((handle, only))
         })
         .await?;
-        C::from_handle(handle).map_err(CatalogError::Load)
+        let (plugin, runtime) = (handle.info().name.clone(), handle.info().runtime);
+        Ok(Opened {
+            client: C::from_handle(handle).map_err(CatalogError::Load)?,
+            plugin,
+            only,
+            runtime,
+        })
     }
 
     /// The verified folder of a Python or WASM package.

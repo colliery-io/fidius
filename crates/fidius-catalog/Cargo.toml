@@ -16,7 +16,7 @@ wasm = ["fidius-host/wasm"]
 testing = ["tokio/time"]
 
 # The index and the bytes in an object store.
-object-store = ["dep:object_store", "dep:futures", "tokio/sync", "tokio/time"]
+object-store = ["dep:object_store", "dep:futures", "tokio/time"]
 # The index and the bytes in Postgres.
 postgres = ["dep:diesel", "dep:deadpool-diesel"]
 
@@ -41,7 +41,7 @@ sha2 = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 # Blocking file work runs on the blocking threads of the host's runtime.
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "sync"] }
 
 [dev-dependencies]
 # Archives that no pack makes, for the publish tests.

@@ -17,7 +17,7 @@
 mod support;
 
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -25,9 +25,7 @@ use fidius_catalog::{
     BlobRef, BlobStore, CatalogError, CatalogIndex, Digest, Entry, Name, NewBuild, SigningKey,
     PLATFORM,
 };
-use fidius_core::descriptor::{InterfaceLayout, ABI_VERSION};
-use fidius_core::python_descriptor::PythonInterfaceDescriptor;
-use fidius_core::wasm_descriptor::WasmInterfaceDescriptor;
+use fidius_core::descriptor::ABI_VERSION;
 use fidius_host::{LoadError, PluginHandle, PluginInterface, TypedClient};
 use support::*;
 use test_plugin_smoke::{BytePipeClient, CalculatorClient, GreeterClient};
@@ -181,51 +179,13 @@ async fn each_missing_thing_has_its_own_error() {
     assert!(matches!(e, CatalogError::NoActiveVersion { .. }), "{e}");
 }
 
-/// A client for any interface: what a plugin says about itself.
-struct Raw(PluginHandle);
-
-static RAW: OnceLock<PluginInterface> = OnceLock::new();
-
-impl TypedClient for Raw {
-    fn interface() -> PluginInterface {
-        *RAW.get().unwrap()
-    }
-    fn from_handle(handle: PluginHandle) -> Result<Self, LoadError> {
-        Ok(Self(handle))
-    }
-}
-
 #[tokio::test]
 async fn a_library_with_one_plugin_loads_by_the_package_name() {
-    let library = library("test-plugin-contract");
-    let info = fidius_host::loader::load_library(&library).unwrap().plugins[0]
-        .info
-        .clone();
-    let (name, hash) = (&*info.interface_name.leak(), info.interface_hash);
-    RAW.get_or_init(|| {
-        PluginInterface::new(
-            Box::leak(Box::new(InterfaceLayout {
-                name,
-                hash,
-                methods: &[],
-            })),
-            Box::leak(Box::new(PythonInterfaceDescriptor {
-                interface_name: name,
-                interface_hash: hash,
-                methods: &[],
-            })),
-            Box::leak(Box::new(WasmInterfaceDescriptor {
-                interface_name: name,
-                interface_export: "",
-                interface_hash: hash,
-                methods: &[],
-            })),
-        )
-    });
+    let (library, name) = one_plugin();
     let f = Fixture::new();
     f.publish_native("single", "1.0.0", &library).await;
     let client: Raw = f.catalog().load("single").await.unwrap();
-    assert_eq!(client.0.info().name, info.name);
+    assert_eq!(client.0.info().name, name);
 }
 
 #[tokio::test]
