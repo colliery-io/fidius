@@ -878,6 +878,18 @@ pub fn unpack_package_with_options(
         entry.unpack_in(staging_path).map_err(|e| {
             PackageError::ArchiveError(format!("failed to extract entry '{}': {e}", path.display()))
         })?;
+        // A read-only directory takes no more entries, and cannot be deleted.
+        #[cfg(unix)]
+        if entry_type.is_dir() {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = staging_path.join(&path);
+            let mode = std::fs::metadata(&dir)
+                .map_err(PackageError::Io)?
+                .permissions()
+                .mode();
+            std::fs::set_permissions(&dir, PermissionsExt::from_mode(mode | 0o700))
+                .map_err(PackageError::Io)?;
+        }
     }
 
     // Find the top-level package directory inside staging.
@@ -1673,6 +1685,36 @@ mod tests {
 
         let err = refused(&archive).to_string();
         assert!(err.contains("more bytes than the limit"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unpack_takes_a_read_only_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let archive_of = |manifest: &'static str| {
+            let out = TempDir::new().unwrap();
+            build_archive(&out.path().join("a.fid"), |tar| {
+                for dir in ["pkg/", "pkg/sub/"] {
+                    let mut header = Header::new_gnu();
+                    header.set_path(dir).unwrap();
+                    header.set_size(0);
+                    header.set_mode(0o555);
+                    header.set_entry_type(EntryType::Directory);
+                    header.set_cksum();
+                    tar.append(&header, std::io::empty()).unwrap();
+                }
+                append_regular(tar, "pkg/sub/file", b"x");
+                append_regular(tar, manifest, b"[package]");
+            });
+            out
+        };
+        let out = archive_of("pkg/package.toml");
+        let extract = TempDir::new().unwrap();
+        let dir = unpack_package(&out.path().join("a.fid"), extract.path()).unwrap();
+        let mode = dir.join("sub").metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+        // A refused one leaves nothing.
+        refused(&archive_of("pkg/other.toml").path().join("a.fid"));
     }
 
     #[test]

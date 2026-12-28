@@ -506,8 +506,7 @@ impl PluginHost {
         options.refuse_host_functions("Python")?;
         let config = options.config.as_ref().map(|c| c.json()).transpose()?;
         if options.sealed {
-            fidius_python::disable_bytecode()
-                .map_err(|e| LoadError::PythonLoad(e.to_string()))?;
+            fidius_python::disable_bytecode().map_err(|e| LoadError::PythonLoad(e.to_string()))?;
         }
         let py = match config {
             Some(config) => {

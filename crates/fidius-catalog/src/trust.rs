@@ -28,7 +28,7 @@ use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use fidius_core::package::{load_manifest, package_digest};
 use serde::{Deserialize, Serialize};
 
-use crate::files::failed;
+use crate::files::{failed, read_if_present};
 use crate::{CatalogError, Digest, Manifest, Name, PackageId};
 
 /// The value of `format` in `build.json`.
@@ -196,12 +196,7 @@ impl Trust {
         let what = || format!("the package {id}");
         refuse_uncovered(dir, dir)?;
         let digest = package_digest(dir).map_err(CatalogError::Package)?;
-        let path = dir.join(PACKAGE_SIGNATURE);
-        let signature = match fs::read(&path) {
-            Ok(signature) => Some(signature),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(failed("read", &path)(e)),
-        };
+        let signature = read_if_present(&dir.join(PACKAGE_SIGNATURE))?;
         self.verify(&self.authors, &digest, signature.as_deref(), what)?;
 
         // Only now: before, the bytes could be from anybody.

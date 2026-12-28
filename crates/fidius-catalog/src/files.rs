@@ -139,6 +139,15 @@ pub(crate) fn read_dir(dir: &Path) -> Result<Vec<(String, PathBuf)>, CatalogErro
     Ok(found)
 }
 
+/// The bytes of a file. `None` when it does not exist.
+pub(crate) fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>, CatalogError> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(failed("read", path)(e)),
+    }
+}
+
 /// How long ago a file changed. `None` when it does not exist. A time in the
 /// future is not old.
 pub(crate) fn age(path: &Path) -> Result<Option<Duration>, CatalogError> {

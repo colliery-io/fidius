@@ -19,9 +19,10 @@
 //! the index is trusted: it says where to look, and the signatures say what may
 //! run.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
 use fidius_core::descriptor::ABI_VERSION;
@@ -29,9 +30,9 @@ use fidius_core::package::{load_manifest_untyped, PackageRuntime};
 use fidius_host::{LoadError, LoadOptions, TypedClient};
 
 use crate::cache::Hold;
-use crate::files::{blocking, failed};
+use crate::files::{blocking, failed, read_if_present};
 use crate::publish::unpack;
-use crate::trust::{ExpectedBuild, SignedBuild};
+use crate::trust::{require, ExpectedBuild, SignedBuild};
 use crate::{Build, Catalog, CatalogError, Digest, Entry, Name, Package, PackageId, PluginRef};
 
 /// The target triple that this host is built for, such as
@@ -50,6 +51,30 @@ const SIGNATURE: &str = "build.sig";
 type Fill = Box<dyn FnOnce(&Path) -> Result<(), CatalogError> + Send>;
 /// Checks a folder of the cache, and gives what to load from it.
 type Verify = Arc<dyn Fn(&Path) -> Result<PathBuf, CatalogError> + Send + Sync>;
+
+/// The Python packages whose code ran in this process: the version and the
+/// package digest, by name. Not by namespace: the modules are the same for all.
+type PythonPackages = BTreeMap<Name, (Name, Digest)>;
+static PYTHON: Mutex<PythonPackages> = Mutex::new(BTreeMap::new());
+
+/// Refuse a different version of a Python package that this process has. The
+/// check of the host sees only the entry module: when the new version gives that
+/// a new name, it would load, and import the other modules of the old version.
+/// The claim stays when the load fails, because Python can have some of its
+/// modules by then.
+fn claim_python(id: &PackageId, digest: Digest) -> Result<(), CatalogError> {
+    let mut packages = PYTHON.lock().unwrap_or_else(PoisonError::into_inner);
+    let (version, loaded) = packages
+        .entry(id.name.clone())
+        .or_insert_with(|| (id.version.clone(), digest));
+    if *loaded == digest {
+        return Ok(());
+    }
+    Err(CatalogError::PythonPackageInUse {
+        wanted: Box::new(id.clone()),
+        loaded: version.to_string(),
+    })
+}
 
 fn library_file() -> String {
     format!("plugin.{}", std::env::consts::DLL_EXTENSION)
@@ -83,8 +108,11 @@ impl Catalog {
     ///
     /// Python keeps one module for each name in a process. So a process can load
     /// one version of a Python package. A load of a different one gives
-    /// [`CatalogError::PythonModuleInUse`], also after the active version
-    /// changed: restart the process. The interpreter writes no bytecode after
+    /// [`CatalogError::PythonPackageInUse`], also after the active version
+    /// changed or the first load failed: restart the process. A different
+    /// package with the same entry module gives
+    /// [`CatalogError::PythonModuleInUse`]. Two packages that import other
+    /// modules of one name share the first one. The interpreter writes no bytecode after
     /// the first load, because new files in a package would break its signature.
     /// A plugin must not write to its own folder.
     ///
@@ -172,15 +200,21 @@ impl Catalog {
         };
 
         let interface = C::interface();
-        let (host, cache) = (Arc::clone(&self.host), self.cache.clone());
+        let host = Arc::clone(&self.host);
         let options = options.sealed();
         let handle = blocking(move || {
+            if path.is_dir() {
+                let manifest = load_manifest_untyped(&path).map_err(CatalogError::Package)?;
+                if manifest.package.runtime() == PackageRuntime::Python {
+                    claim_python(&id, entry.digest)?;
+                }
+            }
             let plugin = plugin.as_ref().map(|name| name.as_str());
             let handle = host
                 .load_path(&path, plugin, &interface, options)
                 .map_err(|e| load_error(&id, e))?;
             // Until the process ends: Python imports files also later.
-            cache.keep(hold);
+            hold.keep();
             Ok(handle)
         })
         .await?;
@@ -193,10 +227,13 @@ impl Catalog {
         id: &PackageId,
         entry: &Entry,
     ) -> Result<(PathBuf, Hold), CatalogError> {
-        let (trust, id) = (self.trust.clone(), id.clone());
+        // The key is the digest that the author signed, not the one of the
+        // archive: two archives can have the same files.
+        let (trust, id, key) = (self.trust.clone(), id.clone(), entry.digest);
         let verify: Verify = Arc::new(move |dir| {
             let package = dir.join(PACKAGE);
-            trust.verify_package(&package, &id)?;
+            let (_, digest) = trust.verify_package(&package, &id)?;
+            require(|| format!("the package {id}"), "digest", &key, &digest)?;
             Ok(package)
         });
         let archive = entry.archive.digest;
@@ -208,7 +245,7 @@ impl Catalog {
             });
             Ok(fill)
         };
-        self.cached(archive, fetch, verify).await
+        self.cached(key, fetch, verify).await
     }
 
     /// The verified library of a Rust package for this host.
@@ -241,11 +278,7 @@ impl Catalog {
             let read = |path: &Path| fs::read(path).map_err(failed("read", path));
             let signed = SignedBuild {
                 json: read(&dir.join(STATEMENT))?.into(),
-                signature: match fs::read(dir.join(SIGNATURE)) {
-                    Ok(signature) => Some(signature.into()),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(e) => return Err(failed("read", &dir.join(SIGNATURE))(e)),
-                },
+                signature: read_if_present(&dir.join(SIGNATURE))?.map(Bytes::from),
             };
             // The values of this host, not of the index.
             let expected = ExpectedBuild {
@@ -305,11 +338,8 @@ impl Catalog {
                 let fill = fetch().await?;
                 let (cache, verify) = (self.cache.clone(), Arc::clone(&verify));
                 blocking(move || {
-                    cache.add(&key, |dir| {
-                        fill(dir)?;
-                        // Nothing that does not verify gets into the cache.
-                        verify(dir).map(|_| ())
-                    })
+                    // Nothing that does not verify gets into the cache.
+                    cache.add(&key, fill, |dir| verify(dir).map(|_| ()))
                 })
                 .await?;
                 fetches += 1;
@@ -337,21 +367,29 @@ fn latest(namespace: &Name, name: &Name, package: Package) -> Result<Entry, Cata
             name: name.to_string(),
         });
     }
-    let mut releases: Vec<_> = package
-        .versions
-        .into_iter()
-        .filter_map(|listed| Some((package.versioning.rank(listed.version.as_deref()?)?, listed)))
-        .filter(|(rank, _)| !rank.is_pre_release())
-        .collect();
+    // A damaged entry is an error, and not skipped: an older version with no
+    // word would hide the damage.
+    let broken = |version: &str, reason| CatalogError::BrokenEntry {
+        namespace: namespace.to_string(),
+        name: format!("{name}@{version}"),
+        reason,
+    };
+    let mut releases = Vec::new();
+    for listed in package.versions {
+        let version = listed.version.as_deref().unwrap_or("?");
+        let rank = package.versioning.rank(version).ok_or_else(|| {
+            let scheme = package.versioning.scheme;
+            broken(version, format!("its version does not fit '{scheme}'"))
+        })?;
+        if !rank.is_pre_release() {
+            releases.push((rank, listed));
+        }
+    }
     releases.sort_by(|(a, _), (b, _)| b.cmp(a));
     let mut highest = None;
     for (_, listed) in releases {
-        // Not skipped: an older version with no word would hide the damage.
-        let entry = listed.entry.map_err(|reason| CatalogError::BrokenEntry {
-            namespace: namespace.to_string(),
-            name: format!("{name}@{}", listed.version.unwrap_or_default()),
-            reason,
-        })?;
+        let version = listed.version.unwrap_or_default();
+        let entry = listed.entry.map_err(|reason| broken(&version, reason))?;
         if entry.runtime() != PackageRuntime::Rust || entry.build(PLATFORM, ABI_VERSION).is_some() {
             return Ok(entry);
         }
@@ -367,7 +405,10 @@ fn load_error(id: &PackageId, error: LoadError) -> CatalogError {
         LoadError::PythonModuleTaken { module, loaded, .. } => CatalogError::PythonModuleInUse {
             module,
             wanted: id.to_string(),
-            loaded: package_of(Path::new(&loaded))
+            // It is not always a file: Python itself has some modules.
+            loaded: Some(Path::new(&loaded))
+                .filter(|file| file.is_absolute())
+                .and_then(package_of)
                 .map_or(loaded.clone(), |package| format!("{package} ({loaded})")),
         },
         e => CatalogError::Load(e),

@@ -108,6 +108,29 @@ async fn the_latest_version_is_the_highest_one_that_this_host_can_load() {
     assert!(matches!(e, CatalogError::InvalidReference { .. }), "{e}");
 }
 
+/// It must not load an older one with no word.
+#[tokio::test]
+async fn a_damaged_latest_version_is_an_error() {
+    let f = Fixture::new();
+    for version in ["1.0.0", "2.0.0"] {
+        f.publish_native("hello", version, smoke()).await;
+    }
+    let index = f.tmp.path().join("index/ns/hello.json");
+    let good: Any = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+    // An entry that cannot be read, and a version that does not fit the scheme.
+    let mut unreadable = good.clone();
+    unreadable["versions"]["2.0.0"] = 1.into();
+    let mut unfit = good.clone();
+    unfit["versions"]["one"] = good["versions"]["1.0.0"].clone();
+    for bad in [unreadable, unfit] {
+        std::fs::write(&index, bad.to_string()).unwrap();
+        let load = f.catalog();
+        let load = load.load_latest::<CalculatorClient>("hello::BasicCalculator");
+        let e = err(load.await);
+        assert!(matches!(e, CatalogError::BrokenEntry { .. }), "{e}");
+    }
+}
+
 #[tokio::test]
 async fn the_latest_increasing_version_is_the_highest_number() {
     let f = Fixture::new();
@@ -585,6 +608,46 @@ async fn a_prune_of_the_cache_keeps_a_loaded_plugin() {
     assert_eq!(f.reads(), 0);
 }
 
+/// A version that does not load must not leave anything in the cache.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_read_only_folder_in_an_archive_leaves_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let dir = package(
+        "evil",
+        "1.0.0",
+        "wasm",
+        "[wasm]\ncomponent = \"a/m.wasm\"\n",
+    );
+    std::fs::create_dir(dir.path().join("a")).unwrap();
+    std::fs::write(dir.path().join("a/m.wasm"), "x").unwrap();
+    let out = tempfile::TempDir::new().unwrap();
+    let path = out.path().join("evil.fid");
+    let encoder = bzip2::write::BzEncoder::new(
+        std::fs::File::create(&path).unwrap(),
+        bzip2::Compression::best(),
+    );
+    let read_only = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(dir.path().join("a"), mode).unwrap();
+    };
+    read_only(0o555);
+    let mut tar = tar::Builder::new(encoder);
+    tar.append_dir_all("evil", dir.path()).unwrap();
+    tar.into_inner().unwrap().finish().unwrap();
+    read_only(0o755);
+    let anyone = f.settings().allow_unsigned().build().unwrap();
+    let archive = std::fs::read(path).unwrap();
+    anyone.publish_archive::<Any>(archive.into()).await.unwrap();
+
+    let e = err(f.catalog().load::<GreeterClient>("evil@1.0.0").await);
+    assert!(matches!(e, CatalogError::SignatureMissing { .. }), "{e}");
+    let left = std::fs::read_dir(f.cache()).unwrap();
+    let left: Vec<_> = left.map(|item| item.unwrap().file_name()).collect();
+    assert_eq!(left.len(), 1, "a lock file only: {left:?}");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn only_this_user_can_write_to_the_cache() {
@@ -597,6 +660,9 @@ async fn only_this_user_can_write_to_the_cache() {
     let json = &f.cached("build.json")[0];
     assert_eq!(mode(json), 0o600);
     assert_eq!(mode(json.parent().unwrap()), 0o700);
+    // A user who can open a lock file can stop each load.
+    let entry = json.parent().unwrap().display().to_string();
+    assert_eq!(mode(Path::new(&format!("{entry}.lock"))), 0o600);
     // A folder that others can write to.
     let open = std::fs::Permissions::from_mode(0o777);
     std::fs::set_permissions(f.cache(), open).unwrap();
@@ -629,13 +695,13 @@ mod python {
     #[tokio::test]
     async fn loads_a_python_plugin() {
         let f = Fixture::new();
-        f.publish(greeter("hello", "1.0.0", "cat_plain", "").path())
+        f.publish(greeter("cat-plain", "1.0.0", "cat_plain", "").path())
             .await;
         f.reads();
         for expected in [1, 0] {
             let client: GreeterClient = f
                 .catalog()
-                .load_with("hello@1.0.0", greeting("Hej"))
+                .load_with("cat-plain@1.0.0", greeting("Hej"))
                 .await
                 .unwrap();
             // `greet` imports a module after the load. Python writes no bytecode,
@@ -651,7 +717,7 @@ mod python {
     async fn a_process_loads_one_version() {
         let f = Fixture::new();
         for version in ["1.0.0", "2.0.0"] {
-            f.publish(greeter("hello", version, "cat_versions", version).path())
+            f.publish(greeter("cat-versions", version, "cat_versions", version).path())
                 .await;
         }
         let load = |plugin: &'static str| {
@@ -662,27 +728,96 @@ mod python {
                     .await
             }
         };
-        assert_eq!(greet(&load("hello@1.0.0").await.unwrap()), "Hej, Ada!1.0.0");
-        let e = err(load("hello@2.0.0").await);
-        assert!(matches!(e, CatalogError::PythonModuleInUse { .. }), "{e}");
+        assert_eq!(
+            greet(&load("cat-versions@1.0.0").await.unwrap()),
+            "Hej, Ada!1.0.0"
+        );
+        let e = err(load("cat-versions@2.0.0").await);
+        assert!(matches!(e, CatalogError::PythonPackageInUse { .. }), "{e}");
         let text = e.to_string();
-        for part in ["hello@1.0.0", "hello@2.0.0", "restart the process"] {
+        for part in ["version 1.0.0", "cat-versions@2.0.0", "restart the process"] {
             assert!(text.contains(part), "{text}");
         }
         // Also when the active version changed.
-        f.catalog().activate("hello", "2.0.0").await.unwrap();
-        let e = err(load("hello").await);
-        assert!(matches!(e, CatalogError::PythonModuleInUse { .. }), "{e}");
+        f.catalog().activate("cat-versions", "2.0.0").await.unwrap();
+        let e = err(load("cat-versions").await);
+        assert!(matches!(e, CatalogError::PythonPackageInUse { .. }), "{e}");
         // The first version still loads.
-        assert_eq!(greet(&load("hello@1.0.0").await.unwrap()), "Hej, Ada!1.0.0");
+        assert_eq!(
+            greet(&load("cat-versions@1.0.0").await.unwrap()),
+            "Hej, Ada!1.0.0"
+        );
 
         // A different package with the same entry module.
         f.publish(greeter("other", "7.0.0", "cat_versions", "").path())
             .await;
         let text = err(load("other@7.0.0").await).to_string();
-        for part in ["hello@1.0.0", "other@7.0.0", "restart the process"] {
+        for part in ["cat-versions@1.0.0", "other@7.0.0", "restart the process"] {
             assert!(text.contains(part), "{text}");
         }
+    }
+
+    /// The new version gives its entry module a new name, and both import a
+    /// module `helper`: Python would give it the old one.
+    #[tokio::test]
+    async fn a_new_entry_module_does_not_hide_a_second_version() {
+        let f = Fixture::new();
+        for (version, module) in [("1.0.0", "cat_renamed_a"), ("2.0.0", "cat_renamed_b")] {
+            let dir = greeter("renamed", version, module, "");
+            f.publish(dir.path()).await;
+        }
+        let load = |plugin: &'static str| {
+            let catalog = f.catalog();
+            async move { catalog.load_with(plugin, greeting("Hej")).await }
+        };
+        let _: GreeterClient = load("renamed@1.0.0").await.unwrap();
+        let e = err::<GreeterClient>(load("renamed@2.0.0").await);
+        assert!(matches!(e, CatalogError::PythonPackageInUse { .. }), "{e}");
+    }
+
+    /// A load that fails can leave modules of the package in Python.
+    #[tokio::test]
+    async fn a_failed_load_also_counts() {
+        let f = Fixture::new();
+        let bad = greeter("failing", "1.0.0", "cat_failing_a", "");
+        let file = bad.path().join("cat_failing_a.py");
+        std::fs::write(file, "import cat_failing_a_later\nraise RuntimeError('no')").unwrap();
+        f.publish(bad.path()).await;
+        f.publish(greeter("failing", "2.0.0", "cat_failing_b", "").path())
+            .await;
+        let load = |plugin: &'static str| {
+            let catalog = f.catalog();
+            async move { catalog.load_with(plugin, greeting("Hej")).await }
+        };
+        let e = err::<GreeterClient>(load("failing@1.0.0").await);
+        assert!(matches!(e, CatalogError::Load(_)), "{e}");
+        let e = err::<GreeterClient>(load("failing@2.0.0").await);
+        assert!(matches!(e, CatalogError::PythonPackageInUse { .. }), "{e}");
+        assert!(e.to_string().contains("restart the process"), "{e}");
+    }
+
+    /// The index can name a different archive of the same signed files.
+    #[tokio::test]
+    async fn a_repacked_archive_is_the_same_package() {
+        let f = Fixture::new();
+        let dir = greeter("repacked", "1.0.0", "cat_repacked", "");
+        f.publish(dir.path()).await;
+        let load = || async {
+            let catalog = f.catalog();
+            let client = catalog.load_with("repacked@1.0.0", greeting("Hej")).await;
+            greet(&client.unwrap())
+        };
+        assert_eq!(load().await, "Hej, Ada!");
+        let (ns, name) = (Name::new("ns").unwrap(), Name::new("repacked").unwrap());
+        let version = Name::new("1.0.0").unwrap();
+        let mut entry = f.index().resolve(&ns, &name, Some(&version)).await.unwrap();
+        let bytes = f.blobs().get(&entry.archive.digest).await.unwrap();
+        // More data after the end of the bzip2 stream is not read.
+        let other: bytes::Bytes = [&bytes[..], b"more"].concat().into();
+        entry.archive = BlobRef::of(&other);
+        f.blobs().put(&entry.archive.digest, other).await.unwrap();
+        f.overwrite(&entry).await;
+        assert_eq!(load().await, "Hej, Ada!");
     }
 
     #[tokio::test]
@@ -701,11 +836,11 @@ mod python {
         host.load_python_configured("direct", interface.python(), &config)
             .unwrap();
         let f = Fixture::new();
-        f.publish(greeter("hello", "1.0.0", "cat_direct", "").path())
+        f.publish(greeter("cat-direct", "1.0.0", "cat_direct", "").path())
             .await;
         let e = err(f
             .catalog()
-            .load_with::<GreeterClient>("hello@1.0.0", greeting("Hej"))
+            .load_with::<GreeterClient>("cat-direct@1.0.0", greeting("Hej"))
             .await);
         assert!(matches!(e, CatalogError::PythonModuleInUse { .. }), "{e}");
         assert!(e.to_string().contains("direct@3.0.0"), "{e}");
@@ -714,10 +849,13 @@ mod python {
     #[tokio::test]
     async fn a_changed_python_file_never_runs() {
         let f = Fixture::new();
-        f.publish(greeter("hello", "1.0.0", "cat_changed", "").path())
+        f.publish(greeter("cat-changed", "1.0.0", "cat_changed", "").path())
             .await;
         // Fill the cache with no load, so that nothing holds the entry.
-        let e = err(f.catalog().load::<BytePipeClient>("hello@1.0.0").await);
+        let e = err(f
+            .catalog()
+            .load::<BytePipeClient>("cat-changed@1.0.0")
+            .await);
         assert!(matches!(e, CatalogError::Load(_)), "{e}");
         f.reads();
         let file = f.cached("cat_changed.py").remove(0);
@@ -733,7 +871,7 @@ mod python {
         std::fs::write(file.with_file_name("added.py"), "").unwrap();
         let client: GreeterClient = f
             .catalog()
-            .load_with("hello@1.0.0", greeting("Hej"))
+            .load_with("cat-changed@1.0.0", greeting("Hej"))
             .await
             .unwrap();
         assert_eq!(greet(&client), "Hej, Ada!");
@@ -745,7 +883,7 @@ mod python {
     #[tokio::test]
     async fn a_load_does_not_block_the_async_threads() {
         let f = Fixture::new();
-        let dir = greeter("hello", "1.0.0", "cat_slow", "");
+        let dir = greeter("cat-slow", "1.0.0", "cat_slow", "");
         let file = dir.path().join("cat_slow.py");
         let code = std::fs::read_to_string(&file).unwrap();
         std::fs::write(&file, format!("import time\ntime.sleep(0.5)\n{code}")).unwrap();
@@ -762,7 +900,7 @@ mod python {
         });
         let _: GreeterClient = f
             .catalog()
-            .load_with("hello@1.0.0", greeting("Hej"))
+            .load_with("cat-slow@1.0.0", greeting("Hej"))
             .await
             .unwrap();
         ticker.abort();

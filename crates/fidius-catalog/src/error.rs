@@ -218,8 +218,21 @@ pub enum CatalogError {
         name: String,
     },
 
-    /// Python has the entry module of the package from a different package or
-    /// version, and keeps it until the process ends.
+    /// This process loaded a different version of the Python package, or tried
+    /// to.
+    #[error(
+        "cannot load {wanted}: this process has version {loaded} of the package. Python keeps \
+         its modules until the process ends: restart the process to load {wanted}"
+    )]
+    PythonPackageInUse {
+        /// The version that does not load.
+        wanted: Box<PackageId>,
+        /// The version that this process has.
+        loaded: String,
+    },
+
+    /// Python has a module with the name of the entry module, from a different
+    /// package or from Python itself, and keeps it until the process ends.
     #[error(
         "cannot load {wanted}: this process has the Python module '{module}' from {loaded}. \
          Python keeps one module for each name: restart the process to load {wanted}"
@@ -233,8 +246,8 @@ pub enum CatalogError {
         loaded: String,
     },
 
-    /// Other users can write to the local cache.
-    #[error("other users can write to the cache {path}: use a folder of this user only")]
+    /// The local cache is of a different user, or other users can write to it.
+    #[error("a different user can write to the cache {path}: use a folder of this user only")]
     CacheNotPrivate {
         /// The folder.
         path: String,

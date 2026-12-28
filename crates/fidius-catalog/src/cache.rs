@@ -47,6 +47,15 @@ pub(crate) struct Hold {
     _lock: File,
 }
 
+impl Hold {
+    /// Hold the entry until the process ends. One lock file for each entry stays
+    /// open, whatever the number of loads.
+    pub(crate) fn keep(self) {
+        let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+        loaded.entry(self.path.clone()).or_insert(self);
+    }
+}
+
 /// The holds of the plugins that this process loaded, by their lock file.
 static LOADED: Mutex<BTreeMap<PathBuf, Hold>> = Mutex::new(BTreeMap::new());
 
@@ -63,11 +72,17 @@ impl Cache {
     fn open_lock(&self, digest: &Digest) -> Result<(File, PathBuf), CatalogError> {
         self.make()?;
         let path = self.dir.join(format!("{}{LOCK_SUFFIX}", digest.to_hex()));
-        Ok((open_lock(&path)?, path))
+        let file = open_lock(&path)?;
+        // A user who can open it could lock it, and no load would go on.
+        #[cfg(unix)]
+        file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .map_err(failed("write", &path))?;
+        Ok((file, path))
     }
 
-    /// Make the folder of the cache, for this user only. Refuses one that other
-    /// users can write to: they could change a file after its check.
+    /// Make the folder of the cache, for this user only. Refuses one that a
+    /// different user has or can write to: they could change a file after its
+    /// check.
     fn make(&self) -> Result<(), CatalogError> {
         if !self.dir.is_dir() {
             if let Some(parent) = self.dir.parent().filter(|p| *p != Path::new("")) {
@@ -85,9 +100,12 @@ impl Cache {
         }
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
+            use std::os::unix::fs::MetadataExt;
             let meta = fs::metadata(&self.dir).map_err(failed("read", &self.dir))?;
-            if meta.permissions().mode() & 0o022 != 0 {
+            // A new file has the user of this process.
+            let mine = tempfile::tempfile_in(&self.dir).and_then(|file| file.metadata());
+            let mine = mine.map_err(failed("write a file in", &self.dir))?;
+            if meta.mode() & 0o022 != 0 || meta.uid() != mine.uid() {
                 return Err(CatalogError::CacheNotPrivate {
                     path: self.dir.display().to_string(),
                 });
@@ -106,20 +124,25 @@ impl Cache {
         Ok(Hold { path, _lock: file })
     }
 
-    /// Hold an entry until the process ends. One lock file for each entry stays
-    /// open, whatever the number of loads.
-    pub(crate) fn keep(&self, hold: Hold) {
-        let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
-        loaded.entry(hold.path.clone()).or_insert(hold);
+    /// The lock of an entry that no process holds, and its file. `None` when one
+    /// does.
+    fn lock_unused(&self, digest: &Digest) -> Result<Option<(File, PathBuf)>, CatalogError> {
+        let (file, path) = self.open_lock(digest)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some((file, path))),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(e)) => Err(failed("lock", &path)(e)),
+        }
     }
 
-    /// Add an entry. `fill` puts its files into an empty folder; when it fails,
-    /// the cache does not change. A load at the same time can add it first: its
-    /// folder stays. The caller holds the entry.
+    /// Add an entry. `fill` puts its files into an empty folder, and `check`
+    /// looks at them; when one fails, the cache does not change. A load at the
+    /// same time can add it first: its folder stays. The caller holds the entry.
     pub(crate) fn add(
         &self,
         digest: &Digest,
         fill: impl FnOnce(&Path) -> Result<(), CatalogError>,
+        check: impl FnOnce(&Path) -> Result<(), CatalogError>,
     ) -> Result<(), CatalogError> {
         self.make()?;
         let work = tempfile::Builder::new()
@@ -130,6 +153,7 @@ impl Cache {
         fs::create_dir(&entry).map_err(failed("make the folder", &entry))?;
         fill(&entry)?;
         for_this_user(&entry)?;
+        check(&entry)?;
         let path = self.path(digest);
         match fs::rename(&entry, &path) {
             Err(e) if !path.is_dir() => Err(failed("write", &path)(e)),
@@ -139,12 +163,9 @@ impl Cache {
 
     /// Delete an entry that no process holds. Gives `false` when one does.
     pub(crate) fn discard(&self, digest: &Digest) -> Result<bool, CatalogError> {
-        let (lock, lock_path) = self.open_lock(digest)?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => return Ok(false),
-            Err(fs::TryLockError::Error(e)) => return Err(failed("lock", &lock_path)(e)),
-        }
+        let Some(_lock) = self.lock_unused(digest)? else {
+            return Ok(false);
+        };
         let path = self.path(digest);
         if path.exists() {
             remove_entry(&self.dir, &path)?;
@@ -160,12 +181,9 @@ impl Cache {
             let Some(digest) = Digest::from_hex(&name) else {
                 continue; // A lock file, or not of the cache.
             };
-            let (lock, lock_path) = self.open_lock(&digest)?;
-            match lock.try_lock() {
-                Ok(()) => {}
-                Err(fs::TryLockError::WouldBlock) => continue, // In use.
-                Err(fs::TryLockError::Error(e)) => return Err(failed("lock", &lock_path)(e)),
-            }
+            let Some((_lock, lock_path)) = self.lock_unused(&digest)? else {
+                continue;
+            };
             // It can be gone: a different prune was faster.
             if !path.exists() || age(&lock_path)?.is_some_and(|age| age < min_age) {
                 continue;
