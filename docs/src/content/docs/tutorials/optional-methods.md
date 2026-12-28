@@ -167,7 +167,7 @@ fn main() {
         .load("BasicCalculator")
         .expect("failed to load BasicCalculator");
 
-    let handle = PluginHandle::from_loaded(loaded);
+    let handle = PluginHandle::from_loaded(loaded).expect("the plugin needs no config");
     let client = CalculatorClient::from_handle(handle).expect("the plugin has this interface");
 
     // Required method -- always present.

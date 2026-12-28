@@ -111,7 +111,7 @@ fn loads_and_calls_plugin() {
         .unwrap();
 
     let loaded = host.load("MyPlugin").unwrap();
-    let handle = PluginHandle::from_loaded(loaded);
+    let handle = PluginHandle::from_loaded(loaded).expect("the plugin needs no config");
     let client = MyTraitClient::from_handle(handle).expect("the plugin has this interface");
 
     let out = client.process(&"hello".to_string()).unwrap();

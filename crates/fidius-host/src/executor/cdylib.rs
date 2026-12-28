@@ -29,7 +29,7 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use fidius_core::descriptor::{BufferStrategyKind, PluginDescriptor};
+use fidius_core::descriptor::{BufferStrategyKind, MetaKv, PluginDescriptor};
 use fidius_core::status::*;
 use fidius_core::wire;
 use fidius_core::PluginError;
@@ -48,15 +48,27 @@ type ArenaFn =
     unsafe extern "C" fn(*mut c_void, *const u8, u32, *mut u8, u32, *mut u32, *mut u32) -> i32;
 
 /// Construct the plugin instance via the descriptor's `construct` (FIDIUS-A-0006).
-/// Empty config bytes = the zero-config / singleton case (CI.1; typed config is CI.2).
+/// Empty config bytes: a plugin with no config.
+///
+/// A plugin that has a `construct` and gives no instance is refused: a method
+/// call on a null instance ends the host process (FIDIUS-T-0242).
 ///
 /// # Safety
 /// `descriptor` must point to a valid `PluginDescriptor`.
-unsafe fn construct_instance(descriptor: *const PluginDescriptor, cfg: &[u8]) -> *mut c_void {
-    match (*descriptor).construct {
-        Some(ctor) => ctor(cfg.as_ptr(), cfg.len() as u32),
-        None => std::ptr::null_mut(),
+unsafe fn construct_instance(
+    descriptor: *const PluginDescriptor,
+    cfg: &[u8],
+) -> Result<*mut c_void, LoadError> {
+    let Some(construct) = (*descriptor).construct else {
+        return Ok(std::ptr::null_mut());
+    };
+    let instance = construct(cfg.as_ptr(), cfg.len() as u32);
+    if instance.is_null() {
+        return Err(LoadError::ConfigRefused {
+            name: (*descriptor).plugin_name_str().to_string(),
+        });
     }
+    Ok(instance)
 }
 
 /// A handle to a loaded plugin, ready for calling methods.
@@ -89,7 +101,7 @@ pub struct CdylibExecutor {
     info: PluginInfo,
     /// The plugin instance this handle owns (FIDIUS-A-0006), returned by the
     /// descriptor's `construct` and passed to every vtable method. Freed via
-    /// `destroy` on drop. Null only for a malformed/legacy descriptor.
+    /// `destroy` on drop. Null only when the descriptor has no `construct`.
     instance: *mut c_void,
     /// Destructor for `instance` (from the descriptor).
     destroy: Option<unsafe extern "C" fn(*mut c_void)>,
@@ -118,34 +130,8 @@ impl Drop for CdylibExecutor {
 }
 
 impl CdylibExecutor {
-    /// Create a new CdylibExecutor. Crate-private — use `from_loaded()` instead.
-    #[allow(dead_code)]
-    pub(crate) fn new(
-        library: Arc<crate::loader::PluginLibrary>,
-        vtable: *const c_void,
-        descriptor: *const PluginDescriptor,
-        free_buffer: Option<unsafe extern "C" fn(*mut u8, usize)>,
-        capabilities: u64,
-        method_count: u32,
-        info: PluginInfo,
-    ) -> Self {
-        let instance = unsafe { construct_instance(descriptor, &[]) };
-        let destroy = unsafe { (*descriptor).destroy };
-        Self {
-            _library: Some(library),
-            vtable,
-            descriptor,
-            free_buffer,
-            capabilities,
-            method_count,
-            info,
-            instance,
-            destroy,
-        }
-    }
-
     /// Create a CdylibExecutor from a LoadedPlugin.
-    pub fn from_loaded(plugin: crate::loader::LoadedPlugin) -> Self {
+    pub fn from_loaded(plugin: crate::loader::LoadedPlugin) -> Result<Self, LoadError> {
         Self::from_loaded_with_config(plugin, &[])
     }
 
@@ -156,10 +142,13 @@ impl CdylibExecutor {
     /// without re-passing. `cfg` is bincode of the plugin's config type; empty
     /// (`&[]`) reproduces [`Self::from_loaded`]'s singleton construction. This is
     /// the dynamic-load analogue of [`Self::from_descriptor_with_config`].
-    pub fn from_loaded_with_config(plugin: crate::loader::LoadedPlugin, cfg: &[u8]) -> Self {
-        let instance = unsafe { construct_instance(plugin.descriptor, cfg) };
+    pub fn from_loaded_with_config(
+        plugin: crate::loader::LoadedPlugin,
+        cfg: &[u8],
+    ) -> Result<Self, LoadError> {
+        let instance = unsafe { construct_instance(plugin.descriptor, cfg) }?;
         let destroy = unsafe { (*plugin.descriptor).destroy };
-        Self {
+        Ok(Self {
             _library: Some(plugin.library),
             vtable: plugin.vtable,
             descriptor: plugin.descriptor,
@@ -169,12 +158,7 @@ impl CdylibExecutor {
             info: plugin.info,
             instance,
             destroy,
-        }
-    }
-
-    /// Whether the plugin made an instance.
-    pub(crate) fn has_instance(&self) -> bool {
-        !self.instance.is_null()
+        })
     }
 
     /// Create a CdylibExecutor from a plugin descriptor already registered in
@@ -207,7 +191,7 @@ impl CdylibExecutor {
             runtime: crate::types::PluginRuntimeKind::Cdylib,
         };
         let descriptor = desc as *const PluginDescriptor;
-        let instance = unsafe { construct_instance(descriptor, cfg) };
+        let instance = unsafe { construct_instance(descriptor, cfg) }?;
         Ok(Self {
             _library: None,
             vtable: desc.vtable,
@@ -934,37 +918,8 @@ impl CdylibExecutor {
     /// (for dylib-loaded handles) or from the current binary's `.rodata`
     /// (for in-process handles). The handle's lifetime bounds them safely.
     pub fn method_metadata(&self, method_id: u32) -> Vec<(&str, &str)> {
-        if method_id >= self.method_count {
-            return Vec::new();
-        }
         // SAFETY: descriptor pointer is valid for the handle's lifetime.
-        let desc = unsafe { &*self.descriptor };
-        if desc.method_metadata.is_null() {
-            return Vec::new();
-        }
-        // SAFETY: when method_metadata is non-null, it points at an array
-        // of method_count entries (codegen invariant).
-        let entries =
-            unsafe { std::slice::from_raw_parts(desc.method_metadata, self.method_count as usize) };
-        let entry = &entries[method_id as usize];
-        if entry.kvs.is_null() || entry.kv_count == 0 {
-            return Vec::new();
-        }
-        // SAFETY: kvs points at an array of kv_count MetaKv entries.
-        let kvs = unsafe { std::slice::from_raw_parts(entry.kvs, entry.kv_count as usize) };
-        kvs.iter()
-            .map(|kv| {
-                // SAFETY: both pointers are static, null-terminated UTF-8
-                // per the ABI contract enforced by the macro.
-                let k = unsafe { std::ffi::CStr::from_ptr(kv.key) }
-                    .to_str()
-                    .expect("metadata key is not valid UTF-8");
-                let v = unsafe { std::ffi::CStr::from_ptr(kv.value) }
-                    .to_str()
-                    .expect("metadata value is not valid UTF-8");
-                (k, v)
-            })
-            .collect()
+        unsafe { method_metadata(&*self.descriptor, method_id) }
     }
 
     /// Returns the static key/value metadata declared on the trait via
@@ -973,26 +928,48 @@ impl CdylibExecutor {
     /// Returns an empty `Vec` if no trait-level metadata was declared.
     pub fn trait_metadata(&self) -> Vec<(&str, &str)> {
         // SAFETY: descriptor pointer is valid for the handle's lifetime.
-        let desc = unsafe { &*self.descriptor };
-        if desc.trait_metadata.is_null() || desc.trait_metadata_count == 0 {
-            return Vec::new();
-        }
-        // SAFETY: trait_metadata points at an array of trait_metadata_count entries.
-        let kvs = unsafe {
-            std::slice::from_raw_parts(desc.trait_metadata, desc.trait_metadata_count as usize)
-        };
-        kvs.iter()
-            .map(|kv| {
-                let k = unsafe { std::ffi::CStr::from_ptr(kv.key) }
-                    .to_str()
-                    .expect("trait metadata key is not valid UTF-8");
-                let v = unsafe { std::ffi::CStr::from_ptr(kv.value) }
-                    .to_str()
-                    .expect("trait metadata value is not valid UTF-8");
-                (k, v)
-            })
-            .collect()
+        unsafe { trait_metadata(&*self.descriptor) }
     }
+}
+
+/// The metadata of a method, or nothing when there is none.
+///
+/// # Safety
+/// `desc` must be a descriptor of a loaded plugin.
+pub(crate) unsafe fn method_metadata(desc: &PluginDescriptor, method_id: u32) -> Vec<(&str, &str)> {
+    if method_id >= desc.method_count || desc.method_metadata.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: when method_metadata is non-null, it points at an array of
+    // method_count entries (codegen invariant).
+    let entry = &*desc.method_metadata.add(method_id as usize);
+    key_values(entry.kvs, entry.kv_count)
+}
+
+/// The metadata of the trait, or nothing when there is none.
+///
+/// # Safety
+/// `desc` must be a descriptor of a loaded plugin.
+pub(crate) unsafe fn trait_metadata(desc: &PluginDescriptor) -> Vec<(&str, &str)> {
+    key_values(desc.trait_metadata, desc.trait_metadata_count)
+}
+
+/// # Safety
+/// `kvs` is null, or points at `count` entries of static, null-terminated UTF-8
+/// (the ABI contract that the macro keeps).
+unsafe fn key_values<'a>(kvs: *const MetaKv, count: u32) -> Vec<(&'a str, &'a str)> {
+    if kvs.is_null() || count == 0 {
+        return Vec::new();
+    }
+    let text = |p| {
+        std::ffi::CStr::from_ptr(p)
+            .to_str()
+            .expect("metadata is not valid UTF-8")
+    };
+    std::slice::from_raw_parts(kvs, count as usize)
+        .iter()
+        .map(|kv| (text(kv.key), text(kv.value)))
+        .collect()
 }
 
 impl PluginExecutor for CdylibExecutor {

@@ -154,6 +154,7 @@ impl Greeter for ConfiguredGreeter {
 
 impl ConfiguredGreeter {
     fn configure(cfg: GreetConfig) -> Self {
+        assert!(!cfg.greeting.is_empty(), "no greeting");
         Self { cfg }
     }
 }

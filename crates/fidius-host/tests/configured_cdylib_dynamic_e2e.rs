@@ -22,7 +22,7 @@
 
 use std::path::PathBuf;
 
-use fidius_host::{PluginHandle, PluginHost};
+use fidius_host::{LoadError, PluginHandle, PluginHost};
 use fidius_test::dylib_fixture;
 use serde::{Deserialize, Serialize};
 
@@ -84,4 +84,25 @@ fn n_dynamically_configured_instances_coexist() {
     let b_out: String = b.call_method(0, &("Ada".to_string(),)).unwrap();
     assert_eq!(a_out, "Hej, Ada!");
     assert_eq!(b_out, "Hello, Ada!");
+}
+
+/// The same for a built library (FIDIUS-T-0242).
+#[test]
+fn a_library_plugin_that_makes_no_instance_is_refused() {
+    let host = smoke_host();
+    let load = || host.load("ConfiguredGreeter").unwrap();
+    let empty = GreetConfig {
+        greeting: String::new(),
+    };
+    for result in [
+        PluginHandle::from_loaded(load()),
+        PluginHandle::configure_from_loaded(load(), &1u8),
+        PluginHandle::configure_from_loaded(load(), &empty),
+    ] {
+        assert!(
+            matches!(&result, Err(LoadError::ConfigRefused { name }) if name == "ConfiguredGreeter"),
+            "{:?}",
+            result.err()
+        );
+    }
 }

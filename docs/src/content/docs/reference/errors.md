@@ -224,7 +224,18 @@ Only `PluginHost::load_path` gives these.
 | `NotLoadable` | The path is a folder with no valid `package.toml`, the source of a Rust plugin, or a library with no plugins. | Give the path of a built library, or of a Python or WASM package. |
 | `UnsupportedOption` | The runtime of the plugin does not support an option of the load. | Remove the option. |
 | `RuntimeNotEnabled` | The host is built without the feature for this runtime. | Build the host with the `feature` in the error. |
-| `ConfigRefused` | A native plugin made no instance: it needs a config, or the config has the wrong type. | Give a config of the type that the plugin declares. |
+
+#### `ConfigRefused`
+
+```
+plugin '{name}' made no instance: it needs a config, the config has the wrong type, or its `configure` panicked
+```
+
+| | |
+|---|---|
+| **Trigger** | A native plugin gave no instance to `PluginHandle::from_loaded()`, `from_descriptor()`, `configure_from_loaded()` or `configure_in_process()`, or to `PluginHost::load_path`. |
+| **Fields** | `name: String`. |
+| **Resolution** | Give a config of the type that the plugin declares. If `configure` panicked, the message of the panic is on stderr. A panic in a plugin built with fidius 0.6.1 or earlier still ends the host: build it again. |
 
 #### `LibLoading`
 

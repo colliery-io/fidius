@@ -46,7 +46,7 @@ use fidius_host::{PluginHandle, PluginHost};
 
 let host = PluginHost::builder().search_path("./plugins").build()?;
 let loaded = host.load("MyPlugin")?;
-let handle = PluginHandle::from_loaded(loaded);
+let handle = PluginHandle::from_loaded(loaded)?;
 
 // Trait-level metadata:
 for (key, value) in handle.trait_metadata() {

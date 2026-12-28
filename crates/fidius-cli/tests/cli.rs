@@ -210,3 +210,24 @@ fn inspect_shows_plugin_info() {
         .stdout(predicate::str::contains("Calculator"))
         .stdout(predicate::str::contains("PluginAllocated"));
 }
+
+/// `ConfiguredGreeter` makes no instance without a config (FIDIUS-T-0242).
+#[test]
+fn inspect_and_test_accept_a_plugin_that_needs_a_config() {
+    let dylib = plugin_dir().join(smoke_dylib_name());
+    fidius_cmd()
+        .args(["inspect", dylib.to_str().unwrap()])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("ConfiguredGreeter"));
+
+    let package = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/test-plugin-smoke");
+    fidius_cmd()
+        .args(["test", package, "--debug"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "not tested: plugin 'ConfiguredGreeter'",
+        ))
+        .stdout(predicate::str::contains("Not tested: 1 plugin(s)"));
+}

@@ -492,7 +492,7 @@ impl PluginHost {
         for functions in &options.host_functions {
             functions.bind_library(&plugin.library)?;
         }
-        crate::handle::PluginHandle::construct_from_loaded(plugin, config.unwrap_or_default())
+        crate::handle::PluginHandle::from_loaded_with_config(plugin, config.unwrap_or_default())
     }
 
     #[cfg(feature = "python")]

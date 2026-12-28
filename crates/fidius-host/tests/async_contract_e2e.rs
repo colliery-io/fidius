@@ -87,7 +87,7 @@ fn native(host: &Arc<Recorder>) -> PluginHandle {
     )
     .expect("bind ContractHost");
     assert!(bound, "the native provider does not import ContractHost");
-    PluginHandle::from_loaded(plugin)
+    PluginHandle::from_loaded(plugin).unwrap()
 }
 
 fn wasm(host: &Arc<Recorder>, root: &std::path::Path) -> PluginHandle {

@@ -39,7 +39,7 @@ fn ticker_handle() -> PluginHandle {
         .unwrap();
     // TickerImpl is one of several plugins in the smoke dylib; Ticker has a
     // single method `tick` at index 0.
-    PluginHandle::from_loaded(host.load("TickerImpl").unwrap())
+    PluginHandle::from_loaded(host.load("TickerImpl").unwrap()).unwrap()
 }
 
 #[tokio::test]

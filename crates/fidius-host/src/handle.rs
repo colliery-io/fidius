@@ -75,10 +75,15 @@ pub struct PluginHandle {
 
 impl PluginHandle {
     /// Create a `PluginHandle` from a freshly loaded cdylib plugin.
-    pub fn from_loaded(plugin: crate::loader::LoadedPlugin) -> Self {
-        Self {
-            backend: Backend::Cdylib(Arc::new(CdylibExecutor::from_loaded(plugin))),
-        }
+    ///
+    /// # Errors
+    ///
+    /// [`LoadError::ConfigRefused`] when the plugin makes no instance, for example
+    /// because it needs a config: use [`Self::configure_from_loaded`].
+    pub fn from_loaded(plugin: crate::loader::LoadedPlugin) -> Result<Self, LoadError> {
+        Ok(Self {
+            backend: Backend::Cdylib(Arc::new(CdylibExecutor::from_loaded(plugin)?)),
+        })
     }
 
     /// Create a `PluginHandle` from a descriptor already registered in the
@@ -126,25 +131,16 @@ impl PluginHandle {
     ) -> Result<Self, LoadError> {
         let cfg = fidius_core::wire::serialize(config)
             .map_err(|e| LoadError::ConfigSerialization(e.to_string()))?;
-        Ok(Self {
-            backend: Backend::Cdylib(Arc::new(CdylibExecutor::from_loaded_with_config(
-                plugin, &cfg,
-            ))),
-        })
+        Self::from_loaded_with_config(plugin, &cfg)
     }
 
-    /// Construct an instance with config bytes, and fail when the plugin gives
-    /// none. A method call on a null instance would crash.
-    pub(crate) fn construct_from_loaded(
+    /// Like [`Self::configure_from_loaded`], with a config that is serialized
+    /// already. Empty bytes: no config.
+    pub(crate) fn from_loaded_with_config(
         plugin: crate::loader::LoadedPlugin,
         cfg: &[u8],
     ) -> Result<Self, LoadError> {
-        let executor = CdylibExecutor::from_loaded_with_config(plugin, cfg);
-        if !executor.has_instance() {
-            return Err(LoadError::ConfigRefused {
-                name: executor.info().name.clone(),
-            });
-        }
+        let executor = CdylibExecutor::from_loaded_with_config(plugin, cfg)?;
         Ok(Self {
             backend: Backend::Cdylib(Arc::new(executor)),
         })

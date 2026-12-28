@@ -122,8 +122,11 @@ pub enum LoadError {
         feature: &'static str,
     },
 
-    /// A native plugin did not make its instance.
-    #[error("plugin '{name}' refused its config: it needs one, or the type is wrong")]
+    /// A native plugin made no instance (FIDIUS-T-0242).
+    #[error(
+        "plugin '{name}' made no instance: it needs a config, the config has the wrong type, \
+         or its `configure` panicked"
+    )]
     ConfigRefused { name: String },
 
     #[error("libloading error: {0}")]

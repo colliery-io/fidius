@@ -45,7 +45,7 @@ fn loud_speaker_handle() -> PluginHandle {
         .build()
         .unwrap();
     let plugin = host.load("LoudSpeaker").unwrap();
-    PluginHandle::from_loaded(plugin)
+    PluginHandle::from_loaded(plugin).unwrap()
 }
 
 /// A built library says which method is in each slot (FIDIUS-T-0243).

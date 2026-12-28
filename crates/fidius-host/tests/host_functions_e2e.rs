@@ -122,7 +122,7 @@ fn bound_plugin() -> &'static (PluginHandle, Arc<RecordingHost>) {
             .into_iter()
             .find(|p| p.info.name == "DeferrablePlugin")
             .expect("DeferrablePlugin in registry");
-        (PluginHandle::from_loaded(plugin), host)
+        (PluginHandle::from_loaded(plugin).unwrap(), host)
     })
 }
 

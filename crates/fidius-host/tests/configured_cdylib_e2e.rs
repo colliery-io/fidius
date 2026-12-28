@@ -18,7 +18,7 @@
 //! Proves config is bound at construct, used in methods, and that N
 //! differently-configured instances coexist in one host.
 
-use fidius_host::PluginHandle;
+use fidius_host::{LoadError, PluginHandle};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -45,7 +45,14 @@ impl Greeter for ConfiguredGreeter {
 
 impl ConfiguredGreeter {
     fn configure(cfg: GreetConfig) -> Self {
+        assert!(!cfg.greeting.is_empty(), "no greeting");
         Self { cfg }
+    }
+}
+
+impl Drop for ConfiguredGreeter {
+    fn drop(&mut self) {
+        assert_ne!(self.cfg.greeting, "panic in drop");
     }
 }
 
@@ -87,4 +94,43 @@ fn n_differently_configured_instances_coexist() {
     let ob: String = b.call_method(0, &("Bob".to_string(),)).unwrap();
     assert_eq!(oa, "Hej, Ada!");
     assert_eq!(ob, "Hi, Bob!");
+}
+
+#[track_caller]
+fn assert_refused(result: Result<PluginHandle, LoadError>) {
+    match result.map(|_| ()) {
+        Err(LoadError::ConfigRefused { name }) => assert_eq!(name, "ConfiguredGreeter"),
+        other => panic!("expected ConfigRefused, got {other:?}"),
+    }
+}
+
+/// Each of these ended the host process at the first call, or at the configure
+/// (FIDIUS-T-0242).
+#[test]
+fn a_plugin_that_makes_no_instance_is_refused() {
+    let desc = PluginHandle::find_in_process_descriptor("ConfiguredGreeter").unwrap();
+    // No config.
+    assert_refused(PluginHandle::from_descriptor(desc));
+    // A config of another type.
+    assert_refused(PluginHandle::configure_in_process(desc, &1u8));
+    // `configure` panics.
+    let empty = GreetConfig {
+        greeting: String::new(),
+    };
+    assert_refused(PluginHandle::configure_in_process(desc, &empty));
+
+    // The host goes on, and the plugin works with a good config.
+    config_bound_once_and_used_in_methods();
+}
+
+/// It ended the host process (FIDIUS-T-0242).
+#[test]
+fn a_panic_when_the_plugin_is_dropped_does_not_end_the_host() {
+    let desc = PluginHandle::find_in_process_descriptor("ConfiguredGreeter").unwrap();
+    let config = GreetConfig {
+        greeting: "panic in drop".into(),
+    };
+    drop(PluginHandle::configure_in_process(desc, &config).unwrap());
+
+    config_bound_once_and_used_in_methods();
 }
