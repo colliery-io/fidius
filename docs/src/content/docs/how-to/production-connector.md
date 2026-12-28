@@ -16,7 +16,7 @@ project to WIT automatically (`HashMap<K,V>` → `list<tuple<k,v>>`, `(A,B)` →
 `tuple<a,b>`):
 
 ```rust
-#[derive(fidius_macro::WitType, Clone)]
+#[derive(fidius::WitType, Clone)]
 pub struct Event {
     pub id: u64,
     pub tags: std::collections::HashMap<String, String>, // rich type inside a record

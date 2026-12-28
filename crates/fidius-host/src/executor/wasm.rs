@@ -35,7 +35,9 @@ use crate::executor::name_lookup::ip_name_lookup;
 
 #[cfg(feature = "wasi-p3")]
 mod p3;
+mod stderr;
 mod tls;
+use self::stderr::Stderr;
 use fidius_core::descriptor::{capability_bit, capability_bits};
 use fidius_core::Value;
 pub use tls::{TlsRoots, TlsRootsError};
@@ -429,6 +431,8 @@ async fn dispatch_observed(
 /// `wasi:http` egress (FIDIUS-I-0027); they're inert unless egress was enabled.
 struct HostState {
     ctx: WasiCtx,
+    /// What the guest wrote to stderr: its panic message (FIDIUS-T-0251).
+    stderr: Stderr,
     table: ResourceTable,
     http_ctx: WasiHttpCtx,
     hooks: EgressHooks,
@@ -651,8 +655,10 @@ fn build_wasi_ctx(
     caps: &[String],
     egress: Option<Arc<dyn EgressPolicy>>,
     pins: PinTable,
+    stderr: &Stderr,
 ) -> WasiCtx {
     let mut b = WasiCtxBuilder::new();
+    b.stderr(stderr.clone());
     // FIDIUS-I-0033: the policy-gated egress tier (`tcp`/`udp`) shares ONE
     // `socket_addr_check`, which is last-call-wins on the builder. We accumulate
     // the grants here and install a single dispatching check after the loop, so
@@ -670,9 +676,8 @@ fn build_wasi_ctx(
             "stdout" => {
                 b.inherit_stdout();
             }
-            "stderr" => {
-                b.inherit_stderr();
-            }
+            // `Stderr` writes on to the host when it has the grant.
+            "stderr" => {}
             "stdin" => {
                 b.inherit_stdin();
             }
@@ -1594,10 +1599,11 @@ impl WasmComponentExecutor {
                 runtime: "wasm".into(),
                 message: format!("fidius-configure signature: {e}"),
             })?;
+        store.data().stderr.clear();
         typed
             .call_async(&mut *store, (cfg.to_vec(),))
             .await
-            .map_err(wasm_error)
+            .map_err(|e| store.data().stderr.explain(wasm_error(e)))
     }
 
     /// Client-streaming (FIDIUS-I-0030 CS2.3): call a method whose `Stream<T>`
@@ -1737,9 +1743,25 @@ impl WasmComponentExecutor {
         Ok(())
     }
 
-    /// Call value method `m` with `args` on `store`: type-directed lowering,
-    /// the call, and the `result<_, plugin-error>` mapping.
+    /// Call value method `m` with `args` on `store`. The error of a trap has what
+    /// the guest wrote to stderr in this call.
     async fn call_value_on(
+        &self,
+        store: &mut Store<HostState>,
+        instance: &wasmtime::component::Instance,
+        m: &WasmMethod,
+        args: &Value,
+        no_params: &str,
+    ) -> Result<Value, CallError> {
+        store.data().stderr.clear();
+        self.call_value(store, instance, m, args, no_params)
+            .await
+            .map_err(|e| store.data().stderr.explain(e))
+    }
+
+    /// The call of [`Self::call_value_on`]: type-directed lowering, the call,
+    /// and the `result<_, plugin-error>` mapping.
+    async fn call_value(
         &self,
         store: &mut Store<HostState>,
         instance: &wasmtime::component::Instance,
@@ -1811,10 +1833,11 @@ impl WasmComponentExecutor {
                     runtime: "wasm".into(),
                     message: format!("raw method '{}' is not list<u8> -> list<u8>: {e}", m.name),
                 })?;
+        store.data().stderr.clear();
         let (out,) = typed
             .call_async(&mut *store, (input.to_vec(),))
             .await
-            .map_err(wasm_error)?;
+            .map_err(|e| store.data().stderr.explain(wasm_error(e)))?;
         Ok(out)
     }
 
@@ -1830,8 +1853,15 @@ impl WasmComponentExecutor {
         // per-call for unary dispatch, the persistent store's lifetime for
         // configured instances (replace-on-re-resolve is the eviction policy).
         let pins = PinTable::default();
+        let stderr = Stderr::new(self.capabilities.iter().any(|c| c == "stderr"));
         let host = HostState {
-            ctx: build_wasi_ctx(&self.capabilities, self.egress.clone(), pins.clone()),
+            ctx: build_wasi_ctx(
+                &self.capabilities,
+                self.egress.clone(),
+                pins.clone(),
+                &stderr,
+            ),
+            stderr,
             table: ResourceTable::new(),
             http_ctx: WasiHttpCtx::new(),
             hooks: EgressHooks {
@@ -1854,7 +1884,7 @@ impl WasmComponentExecutor {
             .instance_pre
             .instantiate_async(&mut store)
             .await
-            .map_err(wasm_error)?;
+            .map_err(|e| store.data().stderr.explain(wasm_error(e)))?;
         Ok((store, instance))
     }
 
@@ -2035,10 +2065,11 @@ impl WasmComponentExecutor {
         // Call the streaming export: it returns an owned stream `resource`.
         let start = self.func(&mut store, &instance, &m.name)?;
         let mut out = [Val::Bool(false)];
+        store.data().stderr.clear();
         start
             .call_async(&mut store, &params, &mut out)
             .await
-            .map_err(wasm_error)?;
+            .map_err(|e| store.data().stderr.explain(wasm_error(e)))?;
         // (wasmtime 45: `post_return` is a no-op and deprecated — not called.)
         let resource = match out.into_iter().next() {
             Some(Val::Resource(r)) => r,
@@ -2068,11 +2099,13 @@ impl WasmComponentExecutor {
             block_on(async move {
                 loop {
                     let mut nout = [Val::Bool(false)];
+                    store.data().stderr.clear();
                     if let Err(e) = next_func
                         .call_async(&mut store, &[Val::Resource(resource)], &mut nout)
                         .await
                     {
-                        let _ = tx.send(Err(wasm_error(e))).await;
+                        let error = store.data().stderr.explain(wasm_error(e));
+                        let _ = tx.send(Err(error)).await;
                         break;
                     }
                     // (wasmtime 45: `post_return` is a deprecated no-op — not called.)
@@ -2516,7 +2549,7 @@ mod fs_capability_tests {
         // then see exactly that dir).
         let tmp = tempfile::TempDir::new().unwrap();
         let cap = format!("fs:rw:{}", tmp.path().display());
-        let _ctx = build_wasi_ctx(&[cap], None, PinTable::default());
+        let _ctx = build_wasi_ctx(&[cap], None, PinTable::default(), &Stderr::new(false));
     }
 }
 
@@ -2605,14 +2638,24 @@ mod tcp_egress_tests {
         // peers). The no-policy path is the fail-closed default (no check → all
         // connects denied), covered by the e2e fixture.
         let policy: Arc<dyn EgressPolicy> = Arc::new(AllowOnePort(5432));
-        let _ctx = build_wasi_ctx(&["tcp".into()], Some(policy), PinTable::default());
+        let _ctx = build_wasi_ctx(
+            &["tcp".into()],
+            Some(policy),
+            PinTable::default(),
+            &Stderr::new(false),
+        );
     }
 
     #[test]
     fn tcp_grant_without_policy_builds_a_ctx() {
         // `tcp` declared but no policy: no socket check is installed, so the
         // deny-all default stands — building the ctx must still succeed.
-        let _ctx = build_wasi_ctx(&["tcp".into()], None, PinTable::default());
+        let _ctx = build_wasi_ctx(
+            &["tcp".into()],
+            None,
+            PinTable::default(),
+            &Stderr::new(false),
+        );
     }
 
     #[test]
@@ -2620,14 +2663,30 @@ mod tcp_egress_tests {
         // `udp` alone, and `tcp`+`udp` together (one dispatching check), each build
         // a ctx without panicking — with and without a policy (fail-closed default).
         let policy: Arc<dyn EgressPolicy> = Arc::new(AllowOnePort(5432));
-        let _ = build_wasi_ctx(&["udp".into()], Some(policy.clone()), PinTable::default());
-        let _ = build_wasi_ctx(&["udp".into()], None, PinTable::default());
+        let _ = build_wasi_ctx(
+            &["udp".into()],
+            Some(policy.clone()),
+            PinTable::default(),
+            &Stderr::new(false),
+        );
+        let _ = build_wasi_ctx(
+            &["udp".into()],
+            None,
+            PinTable::default(),
+            &Stderr::new(false),
+        );
         let _ = build_wasi_ctx(
             &["tcp".into(), "udp".into()],
             Some(policy),
             PinTable::default(),
+            &Stderr::new(false),
         );
-        let _ = build_wasi_ctx(&["tcp".into(), "udp".into()], None, PinTable::default());
+        let _ = build_wasi_ctx(
+            &["tcp".into(), "udp".into()],
+            None,
+            PinTable::default(),
+            &Stderr::new(false),
+        );
     }
 }
 

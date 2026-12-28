@@ -505,6 +505,8 @@ impl<'de> de::Deserializer<'de> for Value {
         match self {
             Value::Option(None) => visitor.visit_none(),
             Value::Option(Some(v)) => visitor.visit_some(*v),
+            // `null` from JSON, as in the reply of a Python plugin (FIDIUS-T-0250).
+            Value::Unit => visitor.visit_none(),
             other => visitor.visit_some(other),
         }
     }
@@ -529,6 +531,12 @@ impl<'de> de::Deserializer<'de> for Value {
                 name,
                 value: *value,
             }),
+            // From JSON, as in the reply of a Python plugin (FIDIUS-T-0250): a
+            // map with one key, the name of the case.
+            Value::Record(mut fields) if fields.len() == 1 => {
+                let (name, value) = fields.remove(0);
+                visitor.visit_enum(EnumAccess { name, value })
+            }
             other => Err(ValueError(format!(
                 "expected enum variant, found {}",
                 other.kind()
@@ -989,6 +997,52 @@ mod tests {
         let v = to_value(&value).expect("to_value");
         let back: T = from_value(v).expect("from_value");
         assert_eq!(back, value);
+    }
+
+    /// JSON has no options and no enums: `null` and a map with one key must
+    /// read as them (FIDIUS-T-0250).
+    #[test]
+    fn options_and_enums_come_back_from_json() {
+        #[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
+        enum Case {
+            Empty,
+            One(u32),
+            Two(u32, String),
+            Fields { a: Option<u32>, b: Box<Case> },
+        }
+        #[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
+        struct Holder {
+            none: Option<String>,
+            some: Option<Case>,
+            list: Vec<Option<Case>>,
+        }
+        fn through_json<T>(value: &T) -> T
+        where
+            T: Serialize + de::DeserializeOwned,
+        {
+            let json = serde_json::to_vec(&to_value(value).unwrap()).unwrap();
+            from_value(serde_json::from_slice(&json).unwrap()).unwrap()
+        }
+
+        let fields = Case::Fields {
+            a: None,
+            b: Box::new(Case::Two(1, "x".into())),
+        };
+        for case in [Case::Empty, Case::One(3), Case::Two(4, "y".into()), fields] {
+            assert_eq!(through_json(&case), case);
+            let holder = Holder {
+                none: None,
+                some: Some(case.clone()),
+                list: vec![None, Some(case)],
+            };
+            assert_eq!(through_json(&holder), holder);
+        }
+        // A plugin can also give a case with no value as its name.
+        let name = serde_json::from_str::<Value>("\"Empty\"").unwrap();
+        assert_eq!(from_value::<Case>(name).unwrap(), Case::Empty);
+        // Not a case.
+        let two = serde_json::from_str::<Value>(r#"{"One": 1, "Two": 2}"#).unwrap();
+        assert!(from_value::<Case>(two).is_err());
     }
 
     #[test]

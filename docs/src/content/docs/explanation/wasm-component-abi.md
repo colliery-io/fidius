@@ -111,7 +111,8 @@ supported** in a plugin interface today (FIDIUS-T-0158):
 ## User-defined types — records & variants (FIDIUS-I-0023)
 
 A plugin author's own `struct`/`enum` types in an interface map to WIT
-`record`/`variant` when annotated with `#[derive(WitType)]`:
+`record`/`variant` when annotated with `#[derive(WitType)]` (`fidius::WitType`, or
+`fidius_macro::WitType` for a crate with no facade):
 
 | Rust | WIT |
 |---|---|
@@ -176,7 +177,9 @@ The host maps `result::err(plugin-error)` → `CallError::Plugin(PluginError{..}
 — behaviour-identical to the cdylib `STATUS_PLUGIN_ERROR` path and the Python
 exception path. A wasmtime **trap** (panic/unreachable/OOB) maps to
 `CallError::Backend { runtime: "wasm", message }` (the variant added in
-FIDIUS-T-0095).
+FIDIUS-T-0095). The message starts with what the plugin wrote to stderr in that
+call, for example its panic message: the last 4 KB, with no control characters.
+This needs no grant.
 
 ## Interface-hash validation (integrity, not security)
 
