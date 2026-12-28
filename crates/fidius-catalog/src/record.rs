@@ -19,7 +19,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Build, CatalogError, Digest, Entry, Listed, Name, PackageId, Published};
+use crate::{
+    Build, CatalogError, Digest, Entry, Listed, Name, Package, PackageId, Published, Versioning,
+};
 
 const FORMAT: &str = "fidius-catalog-v1";
 
@@ -30,6 +32,11 @@ pub(crate) struct PackageRecord {
     active: Option<Name>,
     /// Not parsed, so that a broken entry does not hide the others.
     versions: BTreeMap<Name, serde_json::Value>,
+    #[serde(default)]
+    versioning: Versioning,
+    /// No publish can use these versions again.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    removed: BTreeSet<Name>,
     /// The random identifiers of the last writes, for a storage that can lose
     /// the answer to a write.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -47,6 +54,8 @@ impl PackageRecord {
             format: FORMAT.to_string(),
             active: None,
             versions: BTreeMap::new(),
+            versioning: Versioning::default(),
+            removed: BTreeSet::new(),
             recent_writes: Vec::new(),
         }
     }
@@ -91,6 +100,11 @@ impl PackageRecord {
                 offered: entry.digest,
             });
         }
+        self.versioning.check_new(
+            &entry.id,
+            self.versions.keys().map(Name::as_str),
+            self.removed.iter().map(Name::as_str),
+        )?;
         self.store(entry)?;
         Ok(Published::New)
     }
@@ -149,9 +163,29 @@ impl PackageRecord {
             });
         }
         match self.versions.remove(&id.version) {
-            Some(_) => Ok(()),
+            Some(_) => {
+                self.removed.insert(id.version.clone());
+                Ok(())
+            }
             None => Err(version_not_found(id)),
         }
+    }
+
+    pub(crate) fn package(&self, namespace: &Name, name: &Name) -> Package {
+        Package {
+            versioning: self.versioning,
+            versions: self.list(namespace, name),
+        }
+    }
+
+    pub(crate) fn set_versioning(
+        &mut self,
+        name: &Name,
+        versioning: Versioning,
+    ) -> Result<(), CatalogError> {
+        versioning.check_published(name, self.versions.keys().map(Name::as_str))?;
+        self.versioning = versioning;
+        Ok(())
     }
 
     pub(crate) fn list(&self, namespace: &Name, name: &Name) -> Vec<Listed> {
@@ -211,7 +245,7 @@ impl PackageRecord {
         Ok(())
     }
 
-    /// A record whose versions were all removed is the same as no record.
+    /// A package whose versions were all removed does not exist.
     fn require_versions(&self, name: &Name) -> Result<(), CatalogError> {
         if self.versions.is_empty() {
             return Err(CatalogError::PackageNotFound {
@@ -256,22 +290,42 @@ pub(crate) fn list_packages(packages: Vec<StoredPackage>, namespace: &Name) -> V
     list
 }
 
-/// Add the blobs of each entry of a namespace to `blobs`. Fails at a broken
-/// document or entry.
-pub(crate) fn blobs_of_packages(
-    packages: Vec<StoredPackage>,
-    namespace: &Name,
-    blobs: &mut BTreeSet<Digest>,
-) -> Result<(), CatalogError> {
-    for StoredPackage { name, record } in packages {
-        let (name, record) = record.map_err(|reason| CatalogError::BrokenEntry {
-            namespace: namespace.to_string(),
-            name,
-            reason,
-        })?;
-        record.blobs(namespace, &name, blobs)?;
+/// What an index has in use, from the documents of each namespace.
+#[derive(Default)]
+pub(crate) struct InUse {
+    blobs: BTreeSet<Digest>,
+    /// If a version was ever published, also one that is removed.
+    ever_published: bool,
+}
+
+impl InUse {
+    /// Fails at a broken document or entry.
+    pub(crate) fn add(
+        &mut self,
+        packages: Vec<StoredPackage>,
+        namespace: &Name,
+    ) -> Result<(), CatalogError> {
+        for StoredPackage { name, record } in packages {
+            let (name, record) = record.map_err(|reason| CatalogError::BrokenEntry {
+                namespace: namespace.to_string(),
+                name,
+                reason,
+            })?;
+            record.blobs(namespace, &name, &mut self.blobs)?;
+            self.ever_published |= !record.versions.is_empty() || !record.removed.is_empty();
+        }
+        Ok(())
     }
-    Ok(())
+
+    /// The blobs. In an index that never had a version, each blob would look
+    /// unused. So it is an error: a wrong path must not empty the store.
+    pub(crate) fn blobs(self, index: &str) -> Result<BTreeSet<Digest>, CatalogError> {
+        if !self.ever_published {
+            let missing = format!("no version was ever published in {index}");
+            return Err(CatalogError::storage("read the index", missing));
+        }
+        Ok(self.blobs)
+    }
 }
 
 /// The namespace of a folder of the index.

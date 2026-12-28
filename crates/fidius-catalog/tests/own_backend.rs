@@ -23,7 +23,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use fidius_catalog::{
     testing, BlobRef, BlobStore, Build, CatalogError, CatalogIndex, Digest, Entry, Listed, Name,
-    PackageId, Published,
+    Package, PackageId, Published, Versioning,
 };
 
 #[derive(Default)]
@@ -70,12 +70,26 @@ impl BlobStore for MemoryBlobs {
 }
 
 #[derive(Default)]
-struct Package {
+struct Stored {
     active: Option<Name>,
     versions: BTreeMap<Name, Entry>,
+    removed: BTreeSet<Name>,
+    versioning: Versioning,
 }
 
-type Packages = BTreeMap<(Name, Name), Package>;
+impl Stored {
+    fn list(&self, name: &Name) -> Vec<Listed> {
+        let listed = |(version, entry): (&Name, &Entry)| Listed {
+            name: name.to_string(),
+            version: Some(version.to_string()),
+            active: self.active.as_ref() == Some(version),
+            entry: Ok(entry.clone()),
+        };
+        self.versions.iter().map(listed).collect()
+    }
+}
+
+type Packages = BTreeMap<(Name, Name), Stored>;
 
 #[derive(Default)]
 struct MemoryIndex(Mutex<Packages>);
@@ -90,7 +104,7 @@ fn package<'a>(
     packages: &'a mut Packages,
     namespace: &Name,
     name: &Name,
-) -> Result<&'a mut Package, CatalogError> {
+) -> Result<&'a mut Stored, CatalogError> {
     packages
         .get_mut(&(namespace.clone(), name.clone()))
         .filter(|p| !p.versions.is_empty())
@@ -123,6 +137,11 @@ impl CatalogIndex for MemoryIndex {
                 offered: entry.digest,
             }),
             None => {
+                package.versioning.check_new(
+                    id,
+                    package.versions.keys().map(Name::as_str),
+                    package.removed.iter().map(Name::as_str),
+                )?;
                 package.versions.insert(id.version.clone(), entry.clone());
                 Ok(Published::New)
             }
@@ -144,14 +163,7 @@ impl CatalogIndex for MemoryIndex {
         Ok(packages
             .iter()
             .filter(|((ns, _), _)| ns == namespace)
-            .flat_map(|((_, name), package)| {
-                package.versions.iter().map(move |(version, entry)| Listed {
-                    name: name.to_string(),
-                    version: Some(version.to_string()),
-                    active: package.active.as_ref() == Some(version),
-                    entry: Ok(entry.clone()),
-                })
-            })
+            .flat_map(|((_, name), package)| package.list(name))
             .collect())
     }
 
@@ -197,9 +209,33 @@ impl CatalogIndex for MemoryIndex {
             });
         }
         let removed = package.versions.remove(&id.version);
-        removed
-            .map(|_| ())
-            .ok_or_else(|| no_version(&id.name, &id.version))
+        removed.ok_or_else(|| no_version(&id.name, &id.version))?;
+        package.removed.insert(id.version.clone());
+        Ok(())
+    }
+
+    async fn package(&self, namespace: &Name, name: &Name) -> Result<Package, CatalogError> {
+        let packages = self.lock();
+        let stored = packages.get(&(namespace.clone(), name.clone()));
+        Ok(Package {
+            versioning: stored.map(|p| p.versioning).unwrap_or_default(),
+            versions: stored.map(|p| p.list(name)).unwrap_or_default(),
+        })
+    }
+
+    async fn set_versioning(
+        &self,
+        namespace: &Name,
+        name: &Name,
+        versioning: Versioning,
+    ) -> Result<(), CatalogError> {
+        let mut packages = self.lock();
+        let package = packages
+            .entry((namespace.clone(), name.clone()))
+            .or_default();
+        versioning.check_published(name, package.versions.keys().map(Name::as_str))?;
+        package.versioning = versioning;
+        Ok(())
     }
 
     async fn blobs_in_use(&self) -> Result<BTreeSet<Digest>, CatalogError> {

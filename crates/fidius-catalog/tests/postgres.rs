@@ -215,7 +215,7 @@ async fn the_index_works_with_the_file_blob_store() {
     let (pool, schema) = migrated().await;
     let blobs = FileBlobStore::new(tmp.path().join("blobs"));
     let index = PostgresIndex::new(pool.clone(), &schema).unwrap();
-    for (version, content) in [("1", "one"), ("2", "two")] {
+    for (version, content) in [("1.0.0", "one"), ("2.0.0", "two")] {
         let entry = entry("blur", version, content);
         blobs
             .put(&entry.archive.digest, Bytes::from(content))
@@ -231,8 +231,8 @@ async fn the_index_works_with_the_file_blob_store() {
         .allow_unsigned()
         .build()
         .unwrap();
-    catalog.activate("blur", "2").await.unwrap();
-    catalog.remove("blur", "1").await.unwrap();
+    catalog.activate("blur", "2.0.0").await.unwrap();
+    catalog.remove("blur", "1.0.0").await.unwrap();
     let list = catalog.list(&ListFilter::default()).await.unwrap();
     assert_eq!(list.len(), 1);
     assert!(list[0].active);
@@ -260,7 +260,7 @@ async fn a_second_migration_changes_nothing() {
         run.await.unwrap().unwrap();
     }
     let index = PostgresIndex::new(pool.clone(), &schema).unwrap();
-    index.publish(&entry("blur", "1", "one")).await.unwrap();
+    index.publish(&entry("blur", "1.0.0", "one")).await.unwrap();
     let state = || {
         let q = quoted(&schema);
         let literal = schema.replace('\'', "''");
@@ -317,6 +317,8 @@ async fn a_migration_leaves_the_tables_of_the_host() {
             "fidius_catalog_active",
             "fidius_catalog_blobs",
             "fidius_catalog_migrations",
+            "fidius_catalog_packages",
+            "fidius_catalog_removed",
             "fidius_catalog_versions",
         ]
     );
@@ -329,7 +331,7 @@ async fn two_schemas_do_not_see_each_other() {
     migrate_postgres(&pool, &b).await.unwrap();
     let index = |schema: &str| PostgresIndex::new(pool.clone(), schema).unwrap();
     let blobs = |schema: &str| PostgresBlobStore::new(pool.clone(), schema).unwrap();
-    let one = entry("blur", "1", "one");
+    let one = entry("blur", "1.0.0", "one");
     index(&a).publish(&one).await.unwrap();
     let bytes = Bytes::from_static(b"one");
     blobs(&a).put(&one.archive.digest, bytes).await.unwrap();
@@ -339,12 +341,12 @@ async fn two_schemas_do_not_see_each_other() {
     let e = blobs(&b).get(&one.archive.digest).await.unwrap_err();
     assert!(matches!(e, CatalogError::BlobNotFound(_)), "{e}");
     // The same version, with different content.
-    let published = index(&b).publish(&entry("blur", "1", "other")).await;
+    let published = index(&b).publish(&entry("blur", "1.0.0", "other")).await;
     assert_eq!(published.unwrap(), Published::New);
     // Also when the `search_path` names the other schema.
     execute(&pool, format!("SET search_path TO {}, public", quoted(&b))).await;
     let got = index(&a)
-        .resolve(&name("ns"), &name("blur"), Some(&name("1")))
+        .resolve(&name("ns"), &name("blur"), Some(&name("1.0.0")))
         .await
         .unwrap();
     assert_eq!(got.digest, one.digest);
@@ -355,14 +357,14 @@ async fn two_schemas_do_not_see_each_other() {
 async fn a_unique_key_refuses_a_second_version() {
     let (pool, schema) = migrated().await;
     let index = PostgresIndex::new(pool.clone(), &schema).unwrap();
-    index.publish(&entry("blur", "1", "one")).await.unwrap();
+    index.publish(&entry("blur", "1.0.0", "one")).await.unwrap();
     let q = quoted(&schema);
     let connection = pool.get().await.unwrap();
     let result = connection
         .interact(move |c| {
             c.batch_execute(&format!(
                 "INSERT INTO {q}.fidius_catalog_versions (namespace, name, version, entry)
-                 VALUES ('ns', 'blur', '1', '{{}}')"
+                 VALUES ('ns', 'blur', '1.0.0', '{{}}')"
             ))
         })
         .await
@@ -377,7 +379,7 @@ async fn damaged_rows_are_found() {
     let q = quoted(&schema);
     let index = PostgresIndex::new(pool.clone(), &schema).unwrap();
     let blobs = PostgresBlobStore::new(pool.clone(), &schema).unwrap();
-    for version in ["1", "2"] {
+    for version in ["1.0.0", "2.0.0"] {
         index
             .publish(&entry("blur", version, version))
             .await
@@ -388,7 +390,7 @@ async fn damaged_rows_are_found() {
     execute(
         &pool,
         format!(
-            "UPDATE {q}.fidius_catalog_versions SET entry = '{{' WHERE version = '1';
+            "UPDATE {q}.fidius_catalog_versions SET entry = '{{' WHERE version = '1.0.0';
              UPDATE {q}.fidius_catalog_blobs SET bytes = 'evil'"
         ),
     )
@@ -401,7 +403,7 @@ async fn damaged_rows_are_found() {
     let e = blobs.get(&digest).await.unwrap_err();
     assert!(matches!(e, CatalogError::DigestMismatch { .. }), "{e}");
     // A broken entry can be removed.
-    let id = entry("blur", "1", "1").id;
+    let id = entry("blur", "1.0.0", "1.0.0").id;
     index.remove(&id).await.unwrap();
     index.blobs_in_use().await.unwrap();
 }
@@ -411,7 +413,7 @@ async fn damaged_rows_are_found() {
 async fn a_list_does_not_need_the_table_of_the_bytes() {
     let (pool, schema) = migrated().await;
     let index = PostgresIndex::new(pool.clone(), &schema).unwrap();
-    index.publish(&entry("blur", "1", "one")).await.unwrap();
+    index.publish(&entry("blur", "1.0.0", "one")).await.unwrap();
     let q = quoted(&schema);
     execute(&pool, format!("DROP TABLE {q}.fidius_catalog_blobs")).await;
     assert_eq!(index.list(&name("ns")).await.unwrap().len(), 1);
@@ -444,10 +446,10 @@ async fn an_error_leaves_the_connection_usable() {
         .unwrap();
     let index = PostgresIndex::new(pool.clone(), &schema).unwrap();
     for _ in 0..3 {
-        let missing = entry("nope", "1", "x").id;
+        let missing = entry("nope", "1.0.0", "x").id;
         index.activate(&missing).await.unwrap_err();
     }
-    index.publish(&entry("blur", "1", "one")).await.unwrap();
+    index.publish(&entry("blur", "1.0.0", "one")).await.unwrap();
     let connection = pool.get().await.unwrap();
     let q = quoted(&schema);
     let row: Count = connection

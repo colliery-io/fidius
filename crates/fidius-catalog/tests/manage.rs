@@ -23,7 +23,7 @@ use std::time::{Duration, SystemTime};
 use bytes::Bytes;
 use fidius_catalog::{
     BlobRef, BlobStore, Build, Catalog, CatalogError, CatalogIndex, Digest, Entry, FileBlobStore,
-    FileIndex, ListFilter, Listed, Manifest, Name, PackageId, Published,
+    FileIndex, ListFilter, Listed, Manifest, Name, Package, PackageId, Published, Versioning,
 };
 use fidius_core::package::PackageRuntime;
 
@@ -182,9 +182,9 @@ async fn a_list_has_what_a_host_shows() {
 async fn a_list_filters_by_name_interface_and_runtime() {
     let f = Fixture::new();
     for (package, runtime) in [("a", "rust"), ("b", "python"), ("c", "wasm")] {
-        f.publish("ns", package, "1", runtime).await;
+        f.publish("ns", package, "1.0.0", runtime).await;
     }
-    f.publish("ns", "a", "2", "wasm").await;
+    f.publish("ns", "a", "2.0.0", "wasm").await;
     std::fs::write(f.tmp.path().join("index/ns/d.json"), "{").unwrap();
     let catalog = f.catalog("ns");
     let filter = |name: Option<&str>, interface: Option<&str>, runtime| ListFilter {
@@ -195,21 +195,21 @@ async fn a_list_filters_by_name_interface_and_runtime() {
     for (filter, expected) in [
         (
             filter(None, None, None),
-            vec!["a@1", "a@2", "b@1", "c@1", "d@?"],
+            vec!["a@1.0.0", "a@2.0.0", "b@1.0.0", "c@1.0.0", "d@?"],
         ),
-        (filter(Some("a"), None, None), vec!["a@1", "a@2"]),
+        (filter(Some("a"), None, None), vec!["a@1.0.0", "a@2.0.0"]),
         // A broken entry can match.
         (
             filter(None, Some("python-filter"), None),
-            vec!["b@1", "d@?"],
+            vec!["b@1.0.0", "d@?"],
         ),
         (
             filter(None, None, Some(PackageRuntime::Wasm)),
-            vec!["a@2", "c@1", "d@?"],
+            vec!["a@2.0.0", "c@1.0.0", "d@?"],
         ),
         (
             filter(Some("a"), Some("rust-filter"), Some(PackageRuntime::Rust)),
-            vec!["a@1"],
+            vec!["a@1.0.0"],
         ),
         (filter(Some("nope"), None, None), vec![]),
     ] {
@@ -221,35 +221,35 @@ async fn a_list_filters_by_name_interface_and_runtime() {
 async fn activate_and_remove() {
     let f = Fixture::new();
     let catalog = f.catalog("ns");
-    let one = f.publish("ns", "blur", "1", "rust").await;
-    f.publish("ns", "blur", "2", "rust").await;
+    let one = f.publish("ns", "blur", "1.0.0", "rust").await;
+    f.publish("ns", "blur", "2.0.0", "rust").await;
     let active = || async {
         let list = catalog.list(&ListFilter::default()).await.unwrap();
         let active: Vec<_> = list.into_iter().filter(|l| l.active).collect();
         names(&active)
     };
-    catalog.activate("blur", "1").await.unwrap();
-    let e = catalog.activate("blur", "3").await.unwrap_err();
+    catalog.activate("blur", "1.0.0").await.unwrap();
+    let e = catalog.activate("blur", "3.0.0").await.unwrap_err();
     assert!(matches!(e, CatalogError::VersionNotFound { .. }), "{e}");
-    let e = catalog.activate("nope", "1").await.unwrap_err();
+    let e = catalog.activate("nope", "1.0.0").await.unwrap_err();
     assert!(matches!(e, CatalogError::PackageNotFound { .. }), "{e}");
-    assert_eq!(active().await, ["blur@1"]);
+    assert_eq!(active().await, ["blur@1.0.0"]);
 
-    let e = catalog.remove("blur", "1").await.unwrap_err();
+    let e = catalog.remove("blur", "1.0.0").await.unwrap_err();
     assert!(
         e.to_string().contains("activate a different version"),
         "{e}"
     );
-    catalog.activate("blur", "2").await.unwrap();
-    catalog.remove("blur", "1").await.unwrap();
-    assert_eq!(active().await, ["blur@2"]);
+    catalog.activate("blur", "2.0.0").await.unwrap();
+    catalog.remove("blur", "1.0.0").await.unwrap();
+    assert_eq!(active().await, ["blur@2.0.0"]);
     // The bytes stay, and nothing prunes them on its own.
     f.make_old(&one.archive.digest);
     catalog.list(&ListFilter::default()).await.unwrap();
     assert!(f.has(&one.archive.digest).await);
 
     catalog.deactivate("blur").await.unwrap();
-    catalog.remove("blur", "2").await.unwrap();
+    catalog.remove("blur", "2.0.0").await.unwrap();
     assert!(catalog
         .list(&ListFilter::default())
         .await
@@ -257,13 +257,51 @@ async fn activate_and_remove() {
         .is_empty());
 }
 
+/// The rules are in the storage, for each host and each package.
+#[tokio::test]
+async fn a_package_has_version_rules() {
+    let f = Fixture::new();
+    let catalog = f.catalog("ns");
+    let default = catalog.versioning("blur").await.unwrap();
+    assert_eq!(default, Versioning::semver());
+    let rules = Versioning::increasing().strict();
+    catalog.set_versioning("blur", rules).await.unwrap();
+    assert_eq!(f.catalog("ns").versioning("blur").await.unwrap(), rules);
+    assert_eq!(catalog.versioning("other").await.unwrap(), default);
+    assert_eq!(f.catalog("b").versioning("blur").await.unwrap(), default);
+    f.publish("ns", "blur", "42", "rust").await;
+    let e = catalog.set_versioning("blur", default).await.unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "version '42' of 'blur' does not fit the version scheme 'semver'"
+    );
+    let e = catalog.versioning("a/b").await.unwrap_err();
+    assert!(matches!(e, CatalogError::InvalidName { .. }), "{e}");
+}
+
+/// Version rules make a document in the index. With a wrong path, that must not
+/// look like an index that uses no bytes.
+#[tokio::test]
+async fn a_prune_of_an_index_with_only_version_rules_fails() {
+    let f = Fixture::new();
+    let (digest, bytes) = (Digest::of(b"used"), Bytes::from_static(b"used"));
+    f.blobs.put(&digest, bytes).await.unwrap();
+    f.make_old(&digest);
+    let catalog = f.catalog("ns");
+    let rules = Versioning::increasing();
+    catalog.set_versioning("blur", rules).await.unwrap();
+    let e = catalog.prune(HOUR).await.unwrap_err();
+    assert!(e.to_string().contains("ever published"), "{e}");
+    assert!(f.has(&digest).await);
+}
+
 #[tokio::test]
 async fn a_prune_deletes_only_what_no_namespace_uses() {
     let f = Fixture::new();
     let catalog = f.catalog("a");
-    let kept = f.publish("a", "blur", "2", "rust").await;
-    let removed = f.publish("a", "blur", "1", "rust").await;
-    let elsewhere = f.publish("b", "blur", "1", "rust").await;
+    let kept = f.publish("a", "blur", "2.0.0", "rust").await;
+    let removed = f.publish("a", "blur", "1.0.0", "rust").await;
+    let elsewhere = f.publish("b", "blur", "1.0.0", "rust").await;
     let orphan = Digest::of(b"orphan");
     f.blobs
         .put(&orphan, Bytes::from_static(b"orphan"))
@@ -274,7 +312,7 @@ async fn a_prune_deletes_only_what_no_namespace_uses() {
         .put(&young, Bytes::from_static(b"young"))
         .await
         .unwrap();
-    catalog.remove("blur", "1").await.unwrap();
+    catalog.remove("blur", "1.0.0").await.unwrap();
     for digest in [
         &kept.archive.digest,
         &removed.archive.digest,
@@ -309,7 +347,7 @@ async fn a_prune_with_a_broken_entry_deletes_nothing() {
         .put(&orphan, Bytes::from_static(b"orphan"))
         .await
         .unwrap();
-    f.publish("b", "blur", "1", "rust").await;
+    f.publish("b", "blur", "1.0.0", "rust").await;
     std::fs::write(f.tmp.path().join("index/b/blur.json"), "{").unwrap();
     // Also when the broken entry is in a different namespace.
     let e = f.catalog("a").prune(Duration::ZERO).await.unwrap_err();
@@ -326,7 +364,7 @@ async fn a_prune_with_no_index_folder_deletes_nothing() {
     let f = Fixture::new();
     // Before the first publish there is nothing to do.
     assert!(f.catalog("ns").prune(HOUR).await.unwrap().is_empty());
-    let entry = f.publish("ns", "blur", "1", "rust").await;
+    let entry = f.publish("ns", "blur", "1.0.0", "rust").await;
     f.make_old(&entry.archive.digest);
     let index = f.tmp.path().join("index");
     std::fs::rename(&index, f.tmp.path().join("moved")).unwrap();
@@ -374,10 +412,21 @@ async fn a_slow_prune_does_not_take_the_bytes_of_a_short_publish() {
         async fn remove(&self, id: &PackageId) -> Result<(), CatalogError> {
             self.0.remove(id).await
         }
+        async fn package(&self, namespace: &Name, name: &Name) -> Result<Package, CatalogError> {
+            self.0.package(namespace, name).await
+        }
+        async fn set_versioning(
+            &self,
+            namespace: &Name,
+            name: &Name,
+            versioning: Versioning,
+        ) -> Result<(), CatalogError> {
+            self.0.set_versioning(namespace, name, versioning).await
+        }
     }
 
     let f = Fixture::new();
-    f.publish("ns", "other", "1", "rust").await;
+    f.publish("ns", "other", "1.0.0", "rust").await;
     let slow = Catalog::builder()
         .namespace("ns")
         .index(SlowIndex(f.index.clone()))
@@ -389,7 +438,7 @@ async fn a_slow_prune_does_not_take_the_bytes_of_a_short_publish() {
     // The bytes are in the store when the prune starts, and the entry comes
     // after its read of the index.
     let bytes = Bytes::from_static(b"short publish");
-    let entry = entry("ns", "blur", "1", "rust", &bytes);
+    let entry = entry("ns", "blur", "1.0.0", "rust", &bytes);
     f.blobs.put(&entry.archive.digest, bytes).await.unwrap();
     let prune = tokio::spawn(async move { slow.prune(Duration::from_secs(1)).await });
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -401,7 +450,11 @@ async fn a_slow_prune_does_not_take_the_bytes_of_a_short_publish() {
 #[tokio::test]
 async fn a_prune_deletes_old_temporary_files() {
     let f = Fixture::new();
-    let digest = f.publish("ns", "blur", "1", "rust").await.archive.digest;
+    let digest = f
+        .publish("ns", "blur", "1.0.0", "rust")
+        .await
+        .archive
+        .digest;
     let dir = f.tmp.path().join("blobs").join(&digest.to_hex()[..2]);
     let (old, young) = (dir.join(".tmp-old"), dir.join(".tmp-young"));
     std::fs::write(&old, "part").unwrap();
@@ -418,7 +471,7 @@ async fn a_prune_deletes_old_temporary_files() {
 async fn a_prune_does_not_take_the_bytes_of_a_publish() {
     let f = Arc::new(Fixture::new());
     let stop = Arc::new(AtomicBool::new(false));
-    f.publish("ns", "first", "1", "rust").await;
+    f.publish("ns", "first", "1.0.0", "rust").await;
     let pruner = tokio::spawn({
         let (catalog, stop) = (f.catalog("ns"), stop.clone());
         async move {
@@ -431,7 +484,7 @@ async fn a_prune_does_not_take_the_bytes_of_a_publish() {
     });
     let mut published = Vec::new();
     for i in 0..60 {
-        let version = i.to_string();
+        let version = format!("1.0.{i}");
         // Bytes that no publish uses: the prune takes them. And the bytes of
         // this publish, as an earlier version left them.
         let unused = Bytes::from(format!("unused {i}"));

@@ -21,7 +21,7 @@ use fidius_core::package::{PackageManifest, PackageRuntime};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::{CatalogError, Digest, Name};
+use crate::{CatalogError, Digest, Name, Versioning};
 
 /// The manifest of a package, with the host's own `[metadata]`.
 pub type Manifest = PackageManifest<serde_json::Value>;
@@ -93,6 +93,15 @@ pub struct Build {
     pub statement: BlobRef,
     /// `build.sig`, the signature of the builder over `build.json`.
     pub signature: Option<BlobRef>,
+}
+
+/// The versions of one package.
+#[derive(Debug, Clone)]
+pub struct Package {
+    /// The version rules.
+    pub versioning: Versioning,
+    /// The versions, sorted as text. Empty when the package does not exist.
+    pub versions: Vec<Listed>,
 }
 
 impl Entry {

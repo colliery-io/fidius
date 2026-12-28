@@ -51,15 +51,17 @@ mod storage;
 pub mod testing;
 #[allow(dead_code)] // Publish and load (FIDIUS-T-0232, FIDIUS-T-0233) use it.
 mod trust;
+mod versioning;
 
 pub use catalog::{Catalog, CatalogBuilder, ListFilter};
 pub use digest::Digest;
-pub use entry::{BlobRef, Build, Entry, Listed, Manifest, PackageId};
+pub use entry::{BlobRef, Build, Entry, Listed, Manifest, Package, PackageId};
 pub use error::CatalogError;
 pub use file::{FileBlobStore, FileIndex};
 pub use name::{Name, PluginRef};
 pub use storage::{BlobStore, CatalogIndex, Published};
 pub use trust::Signer;
+pub use versioning::{Scheme, Versioning};
 
 /// The key types of `ed25519-dalek` 2, in the keys of a catalog and as a
 /// [`Signer`].

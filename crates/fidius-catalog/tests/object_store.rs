@@ -191,7 +191,7 @@ async fn the_blob_store_works_with_the_file_index() {
     });
     let blobs = ObjectBlobStore::new(store, "plugins");
     let index = FileIndex::new(tmp.path().join("index"));
-    for (version, content) in [("1", "one"), ("2", "two")] {
+    for (version, content) in [("1.0.0", "one"), ("2.0.0", "two")] {
         let entry = entry("blur", version, content);
         blobs
             .put(&entry.archive.digest, Bytes::from(content))
@@ -207,8 +207,8 @@ async fn the_blob_store_works_with_the_file_index() {
         .allow_unsigned()
         .build()
         .unwrap();
-    catalog.activate("blur", "2").await.unwrap();
-    catalog.remove("blur", "1").await.unwrap();
+    catalog.activate("blur", "2.0.0").await.unwrap();
+    catalog.remove("blur", "1.0.0").await.unwrap();
     assert_eq!(catalog.list(&ListFilter::default()).await.unwrap().len(), 1);
     let pruned = catalog.prune(Duration::ZERO).await.unwrap();
     assert_eq!(pruned, [BlobRef::of(b"one")]);
@@ -223,7 +223,10 @@ async fn a_store_that_ignores_conditions_is_refused() {
     });
     let index = ObjectIndex::new(store.clone(), "");
     for _ in 0..2 {
-        let e = index.publish(&entry("blur", "1", "one")).await.unwrap_err();
+        let e = index
+            .publish(&entry("blur", "1.0.0", "one"))
+            .await
+            .unwrap_err();
         assert!(matches!(e, CatalogError::NoConditionalWrites), "{e}");
     }
     // Nothing is left of the test, and a read still works.
@@ -250,7 +253,7 @@ async fn a_change_is_tried_again_and_then_gives_an_error() {
         ..Faulty::default()
     });
     let index = ObjectIndex::new(store.clone(), "");
-    let one = entry("blur", "1", "one");
+    let one = entry("blur", "1.0.0", "one");
     assert_eq!(index.publish(&one).await.unwrap(), Published::New);
 
     store.conflicts.store(u32::MAX, Ordering::SeqCst);
@@ -267,7 +270,7 @@ async fn a_change_is_tried_again_and_then_gives_an_error() {
 async fn a_lost_answer_does_not_repeat_a_change() {
     let store = Arc::new(Faulty::default());
     let index = ObjectIndex::new(store.clone(), "");
-    let (one, two) = (entry("blur", "1", "one"), entry("blur", "2", "two"));
+    let (one, two) = (entry("blur", "1.0.0", "one"), entry("blur", "2.0.0", "two"));
     // Also in the test of the conditional writes: it has two good writes.
     store.lost_answers.store(3, Ordering::SeqCst);
     assert_eq!(index.publish(&one).await.unwrap(), Published::New);
@@ -292,7 +295,7 @@ async fn a_prune_with_a_wrong_prefix_deletes_nothing() {
     let store = Arc::new(InMemory::new());
     let tmp = tempfile::TempDir::new().unwrap();
     let blobs = ObjectBlobStore::new(store.clone(), "right");
-    let one = entry("blur", "1", "one");
+    let one = entry("blur", "1.0.0", "one");
     let digest = one.archive.digest;
     blobs
         .put(&digest, Bytes::from_static(b"one"))
@@ -326,7 +329,7 @@ async fn a_change_needs_no_right_to_delete() {
         ..Faulty::default()
     });
     let index = ObjectIndex::new(store, "");
-    let one = entry("blur", "1", "one");
+    let one = entry("blur", "1.0.0", "one");
     index.publish(&one).await.unwrap();
     index.remove(&one.id).await.unwrap();
     // The object of the test is still there, and nothing sees it.
@@ -341,7 +344,7 @@ async fn everything_is_under_the_prefix() {
         let index = ObjectIndex::new(root.clone(), prefix);
         let blobs = ObjectBlobStore::new(root.clone(), prefix);
         assert!(index.list(&name("ns")).await.unwrap().is_empty());
-        index.publish(&entry("Blur", "1", "one")).await.unwrap();
+        index.publish(&entry("Blur", "1.0.0", "one")).await.unwrap();
         blobs
             .put(&Digest::of(b"one"), Bytes::from_static(b"one"))
             .await
@@ -366,7 +369,10 @@ async fn damaged_objects_are_found() {
     let index = ObjectIndex::new(store.clone(), "");
     let blobs = ObjectBlobStore::new(store.clone(), "");
     for package in ["a", "b"] {
-        index.publish(&entry(package, "1", package)).await.unwrap();
+        index
+            .publish(&entry(package, "1.0.0", package))
+            .await
+            .unwrap();
     }
     let digest = Digest::of(b"x");
     blobs.put(&digest, Bytes::from_static(b"x")).await.unwrap();
@@ -386,7 +392,10 @@ async fn damaged_objects_are_found() {
     assert_eq!(seen, [("README", false), ("a", false), ("b", true)]);
     let e = index.blobs_in_use().await.unwrap_err();
     assert!(matches!(e, CatalogError::BrokenEntry { .. }), "{e}");
-    let e = index.publish(&entry("a", "2", "new")).await.unwrap_err();
+    let e = index
+        .publish(&entry("a", "2.0.0", "new"))
+        .await
+        .unwrap_err();
     assert!(matches!(e, CatalogError::BrokenEntry { .. }), "{e}");
     let e = blobs.get(&digest).await.unwrap_err();
     assert!(matches!(e, CatalogError::DigestMismatch { .. }), "{e}");
@@ -404,7 +413,7 @@ async fn measure_a_list() {
         while packages < target {
             let package = format!("package-{packages}");
             index
-                .publish(&entry(&package, "1", &package))
+                .publish(&entry(&package, "1.0.0", &package))
                 .await
                 .unwrap();
             packages += 1;
