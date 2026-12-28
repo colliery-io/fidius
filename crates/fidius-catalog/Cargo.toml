@@ -11,6 +11,8 @@ repository = "https://github.com/colliery-io/fidius"
 # For the tests of a host that writes its own backend.
 testing = ["tokio/time"]
 
+# The index and the bytes in an object store.
+object-store = ["dep:object_store", "dep:futures", "tokio/sync", "tokio/time"]
 # The index and the bytes in Postgres.
 postgres = ["dep:diesel", "dep:deadpool-diesel"]
 
@@ -22,6 +24,9 @@ bytes = "1"
 # The host must use the same versions: see the docs of the module `postgres`.
 deadpool-diesel = { version = "0.7", features = ["postgres"], optional = true }
 diesel = { version = "2.3", default-features = false, features = ["postgres"], optional = true }
+futures = { workspace = true, optional = true }
+# No cloud client: the host turns on `aws`, `gcp` or `azure`, and makes it.
+object_store = { version = "0.14", default-features = false, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -31,9 +36,15 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
+# `tokio`: a slow store, for the tests of changes at the same time.
+object_store = { version = "0.14", default-features = false, features = ["tokio"] }
 fidius-catalog = { path = ".", features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 toml = { workspace = true }
+
+[[test]]
+name = "object_store"
+required-features = ["object-store"]
 
 [[test]]
 name = "postgres"
