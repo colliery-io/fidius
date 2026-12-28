@@ -63,6 +63,24 @@ jobs:
         if: matrix.profile == 'dev'
         run: cargo test -p fidius-host --features python,async,streaming
 
+  # The promises of fidius, on each runtime (FIDIUS-T-0244). A failure here is a
+  # changed behaviour.
+  bdd:
+    name: Behaviour features
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bdd
+      - run: cargo clippy -p fidius-bdd --features suite --tests --no-deps -- -D warnings
+      - name: Run the features
+        run: cargo test -p fidius-bdd --features suite --test bdd
+
   wasm:
     name: WASM backend (component model)
     runs-on: ubuntu-latest
