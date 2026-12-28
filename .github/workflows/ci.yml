@@ -79,7 +79,7 @@ jobs:
           key: bdd
       - run: cargo clippy -p fidius-bdd --features suite --tests --no-deps -- -D warnings
       - name: Run the features
-        run: cargo test -p fidius-bdd --features suite --test bdd
+        run: cargo test -p fidius-bdd --features suite
 
   wasm:
     name: WASM backend (component model)

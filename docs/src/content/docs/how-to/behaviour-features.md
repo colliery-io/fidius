@@ -33,7 +33,7 @@ angreal bdd
 ```
 
 Set `PYO3_PYTHON` to choose the Python. To run some scenarios only, give a part
-of the name:
+of the name, with the same capitals:
 
 ```sh
 angreal bdd --name crashes
@@ -59,7 +59,12 @@ gaps and the failures.
 3. If the plugin needs a new method, add it to the interface in `tests/bdd/`, in
    the Rust plugin and in the Python plugin. The Rust plugin is the native plugin
    and the WASM plugin.
-4. Run the features. A step with no function fails the suite.
+4. Run the features.
+
+The suite fails when it did not check a scenario: a step with no function, a
+scenario with no step, a table of examples with no row, a tag with a wrong word.
+A scenario has no free text, because a step with a typing error looks like text.
+Put a comment above the scenario.
 
 ## Tags
 
@@ -69,8 +74,9 @@ gaps and the failures.
 | `@gap:FIDIUS-T-0001` | The promise does not hold yet. The task owns the defect. |
 | `@gap-wasm:FIDIUS-T-0001` | The same, on one runtime only. |
 
-A scenario with a gap tag still runs. When it fails, the suite passes and lists
-it. When it passes, the suite fails: remove the tag. When no task will close the
+A scenario with a gap tag still runs. When a step fails, the suite passes and
+lists the scenario with its error. Give a gap its own scenario: the steps after
+the one that fails do not run. When it passes, the suite fails: remove the tag. When no task will close the
 gap, name the decision in place of the task.
 
 When a new scenario fails, first find out if the promise or the code is wrong. If

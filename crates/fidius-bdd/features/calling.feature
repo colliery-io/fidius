@@ -6,7 +6,6 @@ Feature: The same call gives the same result on every runtime
   Background:
     Given an interface "Speaker" and a plugin of it on every runtime
 
-  @gap-python:FIDIUS-T-0250
   Scenario: Values arrive as they were sent
     When the host sends each value below and the plugin sends it back
       | text with accents and emoji      |
@@ -14,11 +13,16 @@ Feature: The same call gives the same result on every runtime
       | the largest and smallest i64     |
       | the largest u64                  |
       | a fraction                       |
-      | no value, and a present value    |
       | an empty list, and a nested list |
       | a map with text keys             |
       | a record inside a record         |
-      | each case of an enum             |
+    Then the host gets the same value
+
+  @gap-python:FIDIUS-T-0250
+  Scenario: An option and an enum arrive as they were sent
+    When the host sends each value below and the plugin sends it back
+      | no value, and a present value |
+      | each case of an enum          |
     Then the host gets the same value
 
   Scenario: A method takes no argument, one, or several
@@ -38,12 +42,16 @@ Feature: The same call gives the same result on every runtime
     When the plugin returns an error with a code, a message and details
     Then the host gets a plugin error with that code, message and details
 
-  @gap-wasm:FIDIUS-T-0251
   Scenario: A plugin crashes in a call
     When a method panics, or raises an exception that it does not expect
-    Then the host gets an error that has the message of the plugin
-    And the host keeps running
+    Then the host gets an error
+    And the host can load and call another plugin
     And the next call to the same plugin works
+
+  @gap-wasm:FIDIUS-T-0251
+  Scenario: The error of a crash says what happened
+    When a method panics, or raises an exception that it does not expect
+    Then the host gets an error that has the message of the plugin
 
   Scenario: Many threads call one plugin
     When 20 threads call the plugin at the same time

@@ -21,6 +21,9 @@
 
 use std::fmt;
 
+#[cfg(feature = "suite")]
+pub mod plan;
+
 /// Where a plugin runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Runtime {
@@ -48,7 +51,7 @@ impl fmt::Display for Runtime {
 }
 
 /// What the tags of a scenario say.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tags {
     /// The runtimes that the scenario is for. Empty: each one.
     only: Vec<Runtime>,
@@ -101,26 +104,51 @@ impl Tags {
     }
 }
 
+/// How a scenario ended.
+pub enum Outcome {
+    Held,
+    /// A step ran and failed: the promise does not hold.
+    Failed(String),
+    /// The suite did not check the promise, for example because a step has no
+    /// code. A gap tag does not excuse this.
+    NotChecked(String),
+}
+
 /// The results of the scenarios, on each runtime.
 #[derive(Default)]
 pub struct Report {
+    ran: Vec<Runtime>,
     held: Vec<Runtime>,
     gaps: Vec<String>,
     failures: Vec<String>,
 }
 
 impl Report {
-    /// Add the result of one scenario. `error` is `None` when it passed.
-    pub fn add(&mut self, runtime: Runtime, scenario: &str, tags: &Tags, error: Option<String>) {
-        match (error, tags.gap(runtime)) {
-            (None, None) => self.held.push(runtime),
-            (Some(_), Some(why)) => self.gaps.push(format!("{runtime}: {scenario} ({why})")),
-            (Some(error), None) => self
+    /// Add the result of one scenario.
+    pub fn add(&mut self, runtime: Runtime, scenario: &str, tags: &Tags, outcome: Outcome) {
+        self.ran.push(runtime);
+        let name = format!("{runtime}: {scenario}");
+        match (outcome, tags.gap(runtime)) {
+            (Outcome::Held, None) => self.held.push(runtime),
+            (Outcome::Held, Some(why)) => self
                 .failures
-                .push(format!("{runtime}: {scenario}: {error}")),
-            (None, Some(why)) => self.failures.push(format!(
-                "{runtime}: {scenario}: it holds now. Remove the gap tag ({why})"
-            )),
+                .push(format!("{name}: it holds now. Remove the gap tag ({why})")),
+            (Outcome::Failed(error), Some(why)) => {
+                self.gaps.push(format!("{name} ({why}): {error}"))
+            }
+            (Outcome::Failed(error), None) => self.failures.push(format!("{name}: {error}")),
+            (Outcome::NotChecked(why), _) => {
+                self.failures.push(format!("{name}: not checked, {why}"))
+            }
+        }
+    }
+
+    /// Say how many scenarios had to run. Another number is a failure.
+    pub fn expect(&mut self, runtime: Runtime, scenarios: usize) {
+        let ran = self.ran.iter().filter(|r| **r == runtime).count();
+        if ran != scenarios {
+            self.failures
+                .push(format!("{runtime}: {ran} scenarios ran, not {scenarios}"));
         }
     }
 
@@ -131,7 +159,7 @@ impl Report {
 
     /// Whether each promise holds, or is a known gap. No scenario: no.
     pub fn passes(&self) -> bool {
-        self.failures.is_empty() && !(self.held.is_empty() && self.gaps.is_empty())
+        self.failures.is_empty() && !self.ran.is_empty()
     }
 }
 
@@ -161,15 +189,14 @@ mod tests {
         Tags::parse(tags.iter().copied()).unwrap()
     }
 
-    fn report(tag: &[&str], error: Option<&str>) -> Report {
+    fn report(tag: &[&str], outcome: Outcome) -> Report {
         let mut report = Report::default();
-        report.add(
-            Runtime::Wasm,
-            "a promise",
-            &tags(tag),
-            error.map(String::from),
-        );
+        report.add(Runtime::Wasm, "a promise", &tags(tag), outcome);
         report
+    }
+
+    fn failed() -> Outcome {
+        Outcome::Failed("no".to_string())
     }
 
     #[test]
@@ -188,7 +215,7 @@ mod tests {
 
     #[test]
     fn a_failure_fails_the_suite_and_names_the_runtime() {
-        let report = report(&[], Some("no"));
+        let report = report(&[], failed());
         assert!(!report.passes());
         assert!(report.to_string().contains("- wasm: a promise: no"));
     }
@@ -196,23 +223,38 @@ mod tests {
     #[test]
     fn a_known_gap_does_not_fail_the_suite_and_is_listed() {
         for tag in ["gap:FIDIUS-T-0001", "gap-wasm:FIDIUS-T-0001"] {
-            let report = report(&[tag], Some("no"));
+            let report = report(&[tag], failed());
             assert!(report.passes());
             assert!(report
                 .to_string()
-                .contains("- wasm: a promise (FIDIUS-T-0001)"));
+                .contains("- wasm: a promise (FIDIUS-T-0001): no"));
         }
     }
 
     #[test]
     fn a_gap_that_holds_fails_the_suite() {
-        assert!(!report(&["gap:FIDIUS-T-0001"], None).passes());
+        assert!(!report(&["gap:FIDIUS-T-0001"], Outcome::Held).passes());
     }
 
     #[test]
     fn a_gap_on_another_runtime_hides_nothing() {
-        assert!(!report(&["gap-python:FIDIUS-T-0001"], Some("no")).passes());
-        assert!(report(&["gap-python:FIDIUS-T-0001"], None).passes());
+        assert!(!report(&["gap-python:FIDIUS-T-0001"], failed()).passes());
+        assert!(report(&["gap-python:FIDIUS-T-0001"], Outcome::Held).passes());
+    }
+
+    #[test]
+    fn a_gap_does_not_hide_a_scenario_that_checks_nothing() {
+        let outcome = Outcome::NotChecked("a step has no code".to_string());
+        assert!(!report(&["gap:FIDIUS-T-0001"], outcome).passes());
+    }
+
+    #[test]
+    fn a_scenario_that_did_not_run_fails_the_suite() {
+        let mut report = report(&[], Outcome::Held);
+        report.expect(Runtime::Wasm, 1);
+        assert!(report.passes());
+        report.expect(Runtime::Python, 1);
+        assert!(!report.passes());
     }
 
     #[test]

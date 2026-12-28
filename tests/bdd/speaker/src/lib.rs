@@ -121,5 +121,6 @@ impl Speaker for RustSpeaker {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
+// Only in the plugin: a host that uses two interfaces must not get two of them.
+#[cfg(not(any(target_family = "wasm", feature = "host")))]
 fidius::fidius_plugin_registry!();

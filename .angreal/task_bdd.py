@@ -15,7 +15,7 @@ import sys
         risk_level="safe",
     ),
 )
-@angreal.argument(name="name", long="name", short="n", help="Run only the scenarios whose name matches this regex")
+@angreal.argument(name="name", long="name", short="n", help="Run only the scenarios with this text in their name")
 def task_bdd(name=None):
     """Run the behaviour features."""
     cmd = ["cargo", "test", "-p", "fidius-bdd", "--features", "suite", "--test", "bdd"]

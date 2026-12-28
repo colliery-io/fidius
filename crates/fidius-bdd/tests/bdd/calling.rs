@@ -246,9 +246,15 @@ fn the_error_has_the_message(host: &mut Host) {
     assert!(error.contains("the speaker broke"), "{error}");
 }
 
-#[then("the host keeps running")]
-fn the_host_keeps_running(_: &mut Host) {
-    // This step runs in the process of the host.
+#[then("the host gets an error")]
+fn the_host_gets_an_error(host: &mut Host) {
+    assert!(host.calling.error.is_some(), "the call gave a result");
+}
+
+#[then("the host can load and call another plugin")]
+fn the_host_keeps_running(host: &mut Host) {
+    let other = OrderClient::from_handle(load(&ORDER, host.runtime)).unwrap();
+    assert_eq!(other.first().unwrap(), "first");
 }
 
 #[then("the next call to the same plugin works")]
