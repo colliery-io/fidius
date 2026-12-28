@@ -264,6 +264,13 @@ fn trait_and_method_metadata_readable_through_handle() {
 
     let loaded = host.load("BasicCalculator").unwrap();
     let method_count = loaded.method_count;
+    // The same without an instance (FIDIUS-T-0242).
+    assert_eq!(
+        loaded.trait_metadata(),
+        vec![("kind", "calculator"), ("stability", "stable")],
+    );
+    assert_eq!(loaded.method_metadata(0), vec![("effect", "pure")]);
+    assert!(loaded.method_metadata(method_count).is_empty());
     let handle = PluginHandle::from_loaded(loaded).unwrap();
 
     let trait_meta = handle.trait_metadata();

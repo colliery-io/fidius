@@ -608,6 +608,9 @@ pub fn test(dir: &Path, release: bool) -> Result {
     }
 
     println!();
+    if tested == 0 {
+        return Err("no plugin was tested".into());
+    }
     if failed_methods == 0 {
         println!("Smoke passed: {tested} plugin(s), {smoke_ok} zero-arg method(s) invoked cleanly");
         if not_tested > 0 {

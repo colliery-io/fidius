@@ -43,8 +43,9 @@
 - **A native plugin with a config could end the host process** (FIDIUS-T-0242).
   With no config, or one that does not decode, the first call used a null
   instance. A panic in `configure` ended the process at once. Each one now gives
-  `LoadError::ConfigRefused`. For the panic, build the plugin again. `fidius test`
-  says that such a plugin is not tested. It crashed before.
+  `LoadError::ConfigRefused`. A panic in the `Drop` of a plugin ended the process
+  too, and does not now. For the panics, build the plugin again. `fidius test`
+  says that a plugin that needs a config is not tested. It crashed before.
 - **A host could call the wrong method of a native plugin** (FIDIUS-T-0243). The
   typed client did not check the plugin. With a plugin of another interface, or
   one built before the methods of the trait moved, a call ran another method,

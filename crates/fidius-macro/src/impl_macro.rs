@@ -1945,7 +1945,15 @@ fn generate_descriptor(
         #[cfg(not(target_family = "wasm"))]
         unsafe extern "C" fn #destroy_name(instance: *mut ::std::ffi::c_void) {
             if instance.is_null() { return; }
-            unsafe { drop(::std::boxed::Box::from_raw(instance as *mut #impl_ident)); }
+            // A panic in `Drop` must not cross the C boundary. The payload is
+            // forgotten: its own drop could panic too.
+            if let ::core::result::Result::Err(payload) =
+                ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| unsafe {
+                    drop(::std::boxed::Box::from_raw(instance as *mut #impl_ident));
+                }))
+            {
+                ::core::mem::forget(payload);
+            }
         }
 
         #[cfg(not(target_family = "wasm"))]

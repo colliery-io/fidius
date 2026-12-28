@@ -50,6 +50,12 @@ impl ConfiguredGreeter {
     }
 }
 
+impl Drop for ConfiguredGreeter {
+    fn drop(&mut self) {
+        assert_ne!(self.cfg.greeting, "panic in drop");
+    }
+}
+
 fidius_core::fidius_plugin_registry!();
 
 #[test]
@@ -114,5 +120,17 @@ fn a_plugin_that_makes_no_instance_is_refused() {
     assert_refused(PluginHandle::configure_in_process(desc, &empty));
 
     // The host goes on, and the plugin works with a good config.
+    config_bound_once_and_used_in_methods();
+}
+
+/// It ended the host process (FIDIUS-T-0242).
+#[test]
+fn a_panic_when_the_plugin_is_dropped_does_not_end_the_host() {
+    let desc = PluginHandle::find_in_process_descriptor("ConfiguredGreeter").unwrap();
+    let config = GreetConfig {
+        greeting: "panic in drop".into(),
+    };
+    drop(PluginHandle::configure_in_process(desc, &config).unwrap());
+
     config_bound_once_and_used_in_methods();
 }
