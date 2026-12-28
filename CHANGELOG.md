@@ -24,6 +24,8 @@
 
 ### Added
 
+- The `fidius` facade exports `WitType` (FIDIUS-T-0252). A WASM plugin with its
+  own types needs no direct dependency on `fidius-macro`.
 - `LoadedPlugin::method_metadata` and `trait_metadata` (FIDIUS-T-0242). They need
   no instance, so they also work for a plugin that needs a config.
 - A native or WASM plugin can leave out an `#[optional]` method of the interface
@@ -62,6 +64,11 @@
 
 ### Fixed
 
+- A Python plugin can give back `None` for an `Option`, and an enum
+  (FIDIUS-T-0250). The host gave a decode error before.
+- When a WASM plugin panics, the error of the call has the message of the panic
+  (FIDIUS-T-0251). It had only a backtrace. The host takes the text from the
+  stderr of the plugin, so it also works for plugins in other languages.
 - **A native plugin with a config could end the host process** (FIDIUS-T-0242).
   With no config, or one that does not decode, the first call used a null
   instance. A panic in `configure` ended the process at once. Each one now gives

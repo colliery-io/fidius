@@ -1,0 +1,20 @@
+# Standalone. WASM-only (FIDIUS-T-0251): each kind of method panics.
+[workspace]
+[package]
+name = "macro-panics"
+version = "0.0.0"
+edition = "2021"
+publish = false
+[lib]
+crate-type = ["cdylib"]
+[features]
+host = []
+[dependencies]
+fidius-guest = { path = "../../../crates/fidius-guest" }
+fidius-macro = { path = "../../../crates/fidius-macro" }
+wit-bindgen = "0.44"
+serde = { version = "1", features = ["derive"] }
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

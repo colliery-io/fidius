@@ -12,9 +12,10 @@ members = [
     "crates/fidius-test",
     "crates/fidius-python",
     "crates/fidius-soak",
+    "crates/fidius-bdd",
     "examples",
 ]
-exclude = ["tests/test-plugin-smoke", "tests/test-plugin-hostcall", "tests/test-plugin-soak", "tests/test-plugin-async-workers", "tests/test-plugin-async", "tests/test-plugin-contract", "tests/test-plugin-unload"]
+exclude = ["tests/test-plugin-smoke", "tests/test-plugin-hostcall", "tests/test-plugin-soak", "tests/test-plugin-async-workers", "tests/test-plugin-async", "tests/test-plugin-contract", "tests/test-plugin-unload", "tests/bdd/speaker", "tests/bdd/order"]
 resolver = "2"
 
 [workspace.dependencies]

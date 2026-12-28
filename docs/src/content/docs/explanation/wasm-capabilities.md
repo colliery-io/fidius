@@ -66,7 +66,7 @@ plugin.
 | `env:VAR_NAME`      | Read **one** named host env var (e.g. `env:LOG_LEVEL`). Bare `env` is **rejected** — see below |
 | `fs:ro:<path>` / `fs:rw:<path>` | Read-only / read-write access to **one** directory (e.g. `fs:ro:/etc/certs`). Bare `fs` is **rejected** — see below |
 | `args`              | Read process arguments                                        |
-| `stdout` / `stderr` | Write to the host's standard out / error                      |
+| `stdout` / `stderr` | Write to the host's standard out / error. With no `stderr` grant, the end of the text is only in the error of a call that traps |
 | `stdin`             | Read the host's standard input                                |
 | `network` / `sockets` | Raw outbound sockets + DNS (coarse; SSRF floor applied — see below) |
 | `http`              | Brokered outbound HTTP via `wasi:http` — **only** with a host `EgressPolicy` (see below) |
@@ -613,7 +613,7 @@ change.
 | `wasi:cli/environment` | `env:VAR_NAME` (one variable each), `args`; no initial working directory |
 | `wasi:cli/exit` | baseline: always linked, as in 0.2 |
 | `wasi:cli/types` | types only: nothing to gate |
-| `wasi:cli/stdin`, `stdout`, `stderr` | `stdin` / `stdout` / `stderr`; else empty input and discarded output |
+| `wasi:cli/stdin`, `stdout`, `stderr` | `stdin` / `stdout` / `stderr`; else empty input and discarded output (the end of `stderr` goes in the error of a call that traps) |
 | `wasi:cli/terminal-input`, `terminal-output`, `terminal-stdin`, `terminal-stdout`, `terminal-stderr` | the same stdio grants |
 | `wasi:clocks/types`, `monotonic-clock`, `system-clock` | baseline: always linked, as in 0.2 (`clocks` is a no-op grant) |
 | `wasi:random/random`, `insecure`, `insecure-seed` | baseline: always linked, as in 0.2 (`random` is a no-op grant) |

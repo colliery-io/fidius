@@ -96,7 +96,7 @@
 // interface-hash mismatch at load time — never as silent data corruption.
 //
 // Mix freely: one trait can have raw methods alongside normal typed methods.
-pub use fidius_macro::{host_interface, plugin_impl, plugin_interface};
+pub use fidius_macro::{host_interface, plugin_impl, plugin_interface, WitType};
 
 // Re-export modules so generated code can use fidius::descriptor::, fidius::status::, etc.
 pub use fidius_core::descriptor;
