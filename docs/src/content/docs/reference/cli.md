@@ -327,6 +327,7 @@ fidius test <DIR> [--debug]
 - For each method, calls it with a zero-arg tuple-encoded input (`serialize(&())`).
 - Reports per-method outcomes; methods that return `CallError::NotImplemented`
   (for unimplemented optional methods) are counted as expected skips, not failures.
+- A plugin that needs a config is reported as not tested, and is not a failure.
 
 **Exit code:** `0` if every non-skipped method succeeded; `1` if any method
 failed or if the package failed to build.

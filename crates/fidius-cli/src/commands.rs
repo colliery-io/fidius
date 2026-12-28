@@ -367,7 +367,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
     // Load the first plugin and call a method via the typed Client.
     let first = &plugins[0];
     let loaded = host.load(&first.name)?;
-    let handle = PluginHandle::from_loaded(loaded);
+    let handle = PluginHandle::from_loaded(loaded)?;
     let _client = {client_name}::from_handle(handle)?;
 
     // TODO: call methods on _client, e.g.:
@@ -479,8 +479,6 @@ pub fn verify(key_path: &Path, dylib_path: &Path) -> Result {
 // ─── inspect ─────────────────────────────────────────────────────────────────
 
 pub fn inspect(dylib_path: &Path) -> Result {
-    use fidius_host::PluginHandle;
-
     let loaded = fidius_host::loader::load_library(dylib_path)
         .map_err(|e| format!("failed to load {}: {e}", dylib_path.display()))?;
 
@@ -498,8 +496,7 @@ pub fn inspect(dylib_path: &Path) -> Result {
         println!("      Buffer strategy: {:?}", info.buffer_strategy);
         println!("      Capabilities: {:#018x}", info.capabilities);
 
-        let handle = PluginHandle::from_loaded(plugin);
-        let trait_meta = handle.trait_metadata();
+        let trait_meta = plugin.trait_metadata();
         if !trait_meta.is_empty() {
             println!("      Trait metadata:");
             for (k, v) in &trait_meta {
@@ -507,11 +504,11 @@ pub fn inspect(dylib_path: &Path) -> Result {
             }
         }
 
-        let any_method_meta = (0..method_count).any(|m| !handle.method_metadata(m).is_empty());
+        let any_method_meta = (0..method_count).any(|m| !plugin.method_metadata(m).is_empty());
         if any_method_meta {
             println!("      Method metadata:");
             for m in 0..method_count {
-                let metas = handle.method_metadata(m);
+                let metas = plugin.method_metadata(m);
                 if metas.is_empty() {
                     continue;
                 }
@@ -529,7 +526,7 @@ pub fn inspect(dylib_path: &Path) -> Result {
 // ─── test ────────────────────────────────────────────────────────────────────
 
 pub fn test(dir: &Path, release: bool) -> Result {
-    use fidius_host::{CallError, PluginHandle};
+    use fidius_host::{CallError, LoadError, PluginHandle};
 
     // Build
     let dylib_path = fidius_host::package::build_package(dir, release)?;
@@ -543,7 +540,8 @@ pub fn test(dir: &Path, release: bool) -> Result {
         return Err("no plugins found in registry".into());
     }
 
-    let plugin_count = loaded.plugins.len();
+    let mut tested = 0usize;
+    let mut not_tested = 0usize;
     let mut failed_methods = 0usize;
     let mut smoke_ok = 0usize;
 
@@ -558,7 +556,16 @@ pub fn test(dir: &Path, release: bool) -> Result {
             info.name, info.interface_name, info.interface_version, method_count
         );
 
-        let handle = PluginHandle::from_loaded(plugin);
+        let handle = match PluginHandle::from_loaded(plugin) {
+            Ok(handle) => handle,
+            Err(e @ LoadError::ConfigRefused { .. }) => {
+                println!("  not tested: {e}");
+                not_tested += 1;
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        tested += 1;
 
         for i in 0..method_count as usize {
             // Smoke-test each method by invoking with a zero-arg input.
@@ -602,9 +609,10 @@ pub fn test(dir: &Path, release: bool) -> Result {
 
     println!();
     if failed_methods == 0 {
-        println!(
-            "Smoke passed: {plugin_count} plugin(s), {smoke_ok} zero-arg method(s) invoked cleanly"
-        );
+        println!("Smoke passed: {tested} plugin(s), {smoke_ok} zero-arg method(s) invoked cleanly");
+        if not_tested > 0 {
+            println!("Not tested: {not_tested} plugin(s)");
+        }
         Ok(())
     } else {
         Err(format!("{failed_methods} method(s) failed smoke test").into())

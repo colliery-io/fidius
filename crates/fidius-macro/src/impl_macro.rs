@@ -1903,7 +1903,8 @@ fn generate_descriptor(
     };
 
     // FIDIUS-A-0006 construct body. With `config = C`: deserialize C from the
-    // host-supplied bytes and call `Type::configure(cfg)` (null on a bad config).
+    // host-supplied bytes and call `Type::configure(cfg)`. Null on a bad config,
+    // or on a panic, which must not cross the C boundary (FIDIUS-T-0242).
     // Without: the zero-config unit instance (the singleton).
     let construct_body = match config {
         Some(cfg_ty) => quote! {
@@ -1935,7 +1936,10 @@ fn generate_descriptor(
             cfg_ptr: *const u8,
             cfg_len: u32,
         ) -> *mut ::std::ffi::c_void {
-            #construct_body
+            ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+                #construct_body
+            }))
+            .unwrap_or(::core::ptr::null_mut())
         }
 
         #[cfg(not(target_family = "wasm"))]

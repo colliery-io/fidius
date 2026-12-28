@@ -45,7 +45,7 @@ fn handle() -> PluginHandle {
         .search_path(fixture.dir())
         .build()
         .unwrap();
-    PluginHandle::from_loaded(host.load("AsyncWorkImpl").expect("load"))
+    PluginHandle::from_loaded(host.load("AsyncWorkImpl").expect("load")).unwrap()
 }
 
 fn flag(h: &PluginHandle, method: usize, id: u32) -> bool {

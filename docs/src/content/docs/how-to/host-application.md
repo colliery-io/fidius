@@ -28,7 +28,7 @@ let host = PluginHost::builder()
 
 // The name is the type that has `#[plugin_impl]`, not the crate or the file.
 let plugin = host.load("BasicCalculator")?;
-let handle = PluginHandle::from_loaded(plugin);
+let handle = PluginHandle::from_loaded(plugin)?;
 
 let client = CalculatorClient::from_handle(handle)?;
 let sum = client.add_direct(&3, &7)?;

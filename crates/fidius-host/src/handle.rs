@@ -75,10 +75,15 @@ pub struct PluginHandle {
 
 impl PluginHandle {
     /// Create a `PluginHandle` from a freshly loaded cdylib plugin.
-    pub fn from_loaded(plugin: crate::loader::LoadedPlugin) -> Self {
-        Self {
-            backend: Backend::Cdylib(Arc::new(CdylibExecutor::from_loaded(plugin))),
-        }
+    ///
+    /// # Errors
+    ///
+    /// [`LoadError::ConfigRefused`] when the plugin makes no instance, for example
+    /// because it needs a config: use [`Self::configure_from_loaded`].
+    pub fn from_loaded(plugin: crate::loader::LoadedPlugin) -> Result<Self, LoadError> {
+        Ok(Self {
+            backend: Backend::Cdylib(Arc::new(CdylibExecutor::from_loaded(plugin)?)),
+        })
     }
 
     /// Create a `PluginHandle` from a descriptor already registered in the
@@ -129,7 +134,7 @@ impl PluginHandle {
         Ok(Self {
             backend: Backend::Cdylib(Arc::new(CdylibExecutor::from_loaded_with_config(
                 plugin, &cfg,
-            ))),
+            )?)),
         })
     }
 

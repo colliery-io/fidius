@@ -306,7 +306,7 @@ fn content_length(head: &str) -> usize {
 }
 
 fn cdylib_handle(host: &PluginHost, name: &str) -> PluginHandle {
-    PluginHandle::from_loaded(host.load(name).unwrap())
+    PluginHandle::from_loaded(host.load(name).unwrap()).unwrap()
 }
 
 /// Build the (hand-authored) ticker streaming component for the per-item bench.

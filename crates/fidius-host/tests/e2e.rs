@@ -145,7 +145,7 @@ fn unsigned_plugin_loads_without_signature_requirement() {
         .unwrap();
 
     let loaded = host.load("BasicCalculator").unwrap();
-    let handle = PluginHandle::from_loaded(loaded);
+    let handle = PluginHandle::from_loaded(loaded).unwrap();
 
     #[derive(serde::Serialize)]
     struct AddInput {

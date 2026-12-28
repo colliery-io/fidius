@@ -52,7 +52,7 @@ fn client() -> CalculatorClient {
         .unwrap();
 
     let loaded = host.load("BasicCalculator").unwrap();
-    let handle = PluginHandle::from_loaded(loaded);
+    let handle = PluginHandle::from_loaded(loaded).unwrap();
     CalculatorClient::from_handle(handle).unwrap()
 }
 
@@ -121,7 +121,7 @@ fn plugin_info_is_correct() {
         .unwrap();
 
     let loaded = host.load("BasicCalculator").unwrap();
-    let handle = PluginHandle::from_loaded(loaded);
+    let handle = PluginHandle::from_loaded(loaded).unwrap();
 
     assert_eq!(handle.info().interface_name, "Calculator");
     assert_eq!(handle.info().name, "BasicCalculator");
@@ -151,7 +151,7 @@ fn out_of_bounds_vtable_index_returns_error() {
         .unwrap();
 
     let loaded = host.load("BasicCalculator").unwrap();
-    let handle = PluginHandle::from_loaded(loaded);
+    let handle = PluginHandle::from_loaded(loaded).unwrap();
 
     #[derive(serde::Serialize)]
     struct Dummy;
@@ -178,7 +178,7 @@ fn raw_wire_method_round_trips() {
     let loaded = host.load("ReverseBytes").unwrap();
     assert_eq!(loaded.info.interface_name, "BytePipe");
 
-    let handle = PluginHandle::from_loaded(loaded);
+    let handle = PluginHandle::from_loaded(loaded).unwrap();
     let client = BytePipeClient::from_handle(handle).unwrap();
 
     // Raw method: the Vec<u8> argument and Vec<u8> return both bypass bincode.
@@ -199,7 +199,7 @@ fn raw_wire_method_handles_large_payload() {
         .build()
         .unwrap();
     let loaded = host.load("ReverseBytes").unwrap();
-    let handle = PluginHandle::from_loaded(loaded);
+    let handle = PluginHandle::from_loaded(loaded).unwrap();
     let client = BytePipeClient::from_handle(handle).unwrap();
 
     let payload: Vec<u8> = (0..(2 * 1024 * 1024u32))
@@ -223,7 +223,7 @@ fn arena_plugin_loads_and_round_trips() {
     // Arena strategy has no free_buffer (host writes into its own arena).
     assert!(loaded.free_buffer.is_none());
 
-    let handle = PluginHandle::from_loaded(loaded);
+    let handle = PluginHandle::from_loaded(loaded).unwrap();
     let client = ArenaEchoClient::from_handle(handle).unwrap();
 
     let out = client.echo(&"hello".to_string()).unwrap();
@@ -243,7 +243,7 @@ fn arena_plugin_grows_buffer_on_too_small_retry() {
         .unwrap();
 
     let loaded = host.load("ArenaEchoer").unwrap();
-    let handle = PluginHandle::from_loaded(loaded);
+    let handle = PluginHandle::from_loaded(loaded).unwrap();
     let client = ArenaEchoClient::from_handle(handle).unwrap();
 
     // 10 KB of 'a' — wraps to "arena-echo: aaaa..." which exceeds the
@@ -264,7 +264,7 @@ fn trait_and_method_metadata_readable_through_handle() {
 
     let loaded = host.load("BasicCalculator").unwrap();
     let method_count = loaded.method_count;
-    let handle = PluginHandle::from_loaded(loaded);
+    let handle = PluginHandle::from_loaded(loaded).unwrap();
 
     let trait_meta = handle.trait_metadata();
     assert_eq!(
@@ -292,7 +292,7 @@ fn has_capability_returns_false_for_high_bits() {
         .unwrap();
 
     let loaded = host.load("BasicCalculator").unwrap();
-    let handle = PluginHandle::from_loaded(loaded);
+    let handle = PluginHandle::from_loaded(loaded).unwrap();
 
     // Bit 63 should return false, not panic
     assert!(!handle.has_capability(63));

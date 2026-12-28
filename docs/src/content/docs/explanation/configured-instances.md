@@ -66,7 +66,8 @@ plugin with **no** `config =` is the singleton — internally "construct with `(
 
 | Backend | Host call |
 | --- | --- |
-| **cdylib** | `PluginHandle::configure_in_process::<C>(&desc, &config)` |
+| **cdylib**, a library | `PluginHandle::configure_from_loaded::<C>(host.load(name)?, &config)` |
+| **cdylib**, in the process | `PluginHandle::configure_in_process::<C>(&desc, &config)` |
 | **WASM** | `host.load_wasm_configured::<C>(name, &desc, &config)` |
 | **Python** | `host.load_python_configured::<C>(name, &desc, &config)` |
 
@@ -78,6 +79,11 @@ let page: Page = src.call_method(READ_PAGE, &(0u32,))?;   // config already boun
 
 The config is serialized once, handed to the plugin's constructor, and the instance
 is retained; subsequent method calls dispatch on it without re-sending config.
+
+A native plugin can make no instance: it needs a config and got none, the bytes do
+not decode as its config type, or `configure` panicked. The host then gets
+`LoadError::ConfigRefused`, and goes on. A wrong type whose bytes decode is not
+detected: the plugin gets wrong values. Use the config type of the interface crate.
 
 ## How it works per backend
 

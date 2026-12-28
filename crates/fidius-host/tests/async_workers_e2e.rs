@@ -76,7 +76,7 @@ fn host(dir: &Path, workers: Option<u32>) -> PluginHost {
 /// (FIDIUS-T-0220).
 #[must_use]
 fn start_runtime(dir: &Path, workers: Option<u32>, plugin: &str, method: usize) -> PluginHandle {
-    let h = PluginHandle::from_loaded(host(dir, workers).load(plugin).expect("load"));
+    let h = PluginHandle::from_loaded(host(dir, workers).load(plugin).expect("load")).unwrap();
     let v: u64 = h.call_method(method, &(1u64,)).expect("nap");
     assert_eq!(v, 1);
     h
