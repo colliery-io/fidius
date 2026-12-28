@@ -22,9 +22,9 @@
 //! - [`BlobStore`]: the bytes, by their digest. It works with no index, so a
 //!   host can use it alone.
 //!
-//! [`FileIndex`] and [`FileBlobStore`] keep them in local folders. A host can
-//! write its own backend and test it with the suite in `testing` (feature
-//! `testing`).
+//! [`FileIndex`] and [`FileBlobStore`] keep them in local folders. The feature
+//! `postgres` has the module `postgres`. A host can write its own backend and
+//! test it with the suite in `testing` (feature `testing`).
 //!
 //! Storage is not trusted: a backend moves bytes, and it does not decide what
 //! may run.
@@ -39,6 +39,8 @@ mod error;
 mod file;
 mod files;
 mod name;
+#[cfg(feature = "postgres")]
+pub mod postgres;
 mod record;
 mod storage;
 #[cfg(feature = "testing")]
