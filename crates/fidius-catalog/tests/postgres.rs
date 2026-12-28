@@ -228,6 +228,7 @@ async fn the_index_works_with_the_file_blob_store() {
         .index(index.clone())
         .blobs(blobs.clone())
         .cache(tmp.path().join("cache"))
+        .allow_unsigned()
         .build()
         .unwrap();
     catalog.activate("blur", "2").await.unwrap();

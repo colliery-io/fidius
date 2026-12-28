@@ -451,6 +451,7 @@ pub fn package_digest(dir: &Path) -> Result<[u8; 32], PackageError> {
 }
 
 /// Recursively collect file paths relative to `root`, skipping excluded dirs/files.
+// `refuse_uncovered` in `fidius-catalog` must refuse each thing that this skips.
 fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), PackageError> {
     let entries = std::fs::read_dir(dir)?;
     for entry in entries {

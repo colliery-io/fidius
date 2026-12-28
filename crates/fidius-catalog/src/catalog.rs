@@ -18,10 +18,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ed25519_dalek::VerifyingKey;
 use fidius_core::package::PackageRuntime;
 
 use crate::cache::Cache;
 use crate::files::blocking;
+use crate::trust::Trust;
 use crate::{BlobRef, BlobStore, CatalogError, CatalogIndex, Digest, Listed, Name, PackageId};
 
 /// The plugins of one namespace, in an index and a blob store.
@@ -32,6 +34,8 @@ use crate::{BlobRef, BlobStore, CatalogError, CatalogIndex, Digest, Listed, Name
 ///     .index(FileIndex::new("/var/lib/my-host/index"))
 ///     .blobs(FileBlobStore::new("/var/lib/my-host/blobs"))
 ///     .cache("/var/cache/my-host/plugins")
+///     .author_keys([author_key])
+///     .builder_keys([builder_key])
 ///     .build()?;
 /// for plugin in catalog.list(&ListFilter::default()).await? {
 ///     println!("{} {:?}", plugin.name, plugin.version);
@@ -43,15 +47,19 @@ pub struct Catalog {
     index: Arc<dyn CatalogIndex>,
     blobs: Arc<dyn BlobStore>,
     cache: Cache,
+    #[allow(dead_code)] // Publish and load (FIDIUS-T-0232, FIDIUS-T-0233) use it.
+    trust: Trust,
 }
 
-/// Makes a [`Catalog`]. Each setting is required.
+/// Makes a [`Catalog`]. The namespace, the index, the blobs and the cache are
+/// required. So are keys, or [`allow_unsigned`](Self::allow_unsigned).
 #[derive(Default)]
 pub struct CatalogBuilder {
     namespace: Option<String>,
     index: Option<Arc<dyn CatalogIndex>>,
     blobs: Option<Arc<dyn BlobStore>>,
     cache: Option<PathBuf>,
+    trust: Trust,
 }
 
 impl CatalogBuilder {
@@ -82,14 +90,45 @@ impl CatalogBuilder {
         self
     }
 
-    /// Make the catalog. It does not touch the storage.
+    /// Trust packages that these keys signed. An author key does not verify a
+    /// build. Adds to the keys of an earlier call.
+    ///
+    /// The signature does not cover the namespace. A person who can write to
+    /// the storage can copy a signed package from one namespace to another. If
+    /// that matters, trust different keys in each one.
+    pub fn author_keys(mut self, keys: impl IntoIterator<Item = VerifyingKey>) -> Self {
+        self.trust.authors.extend(keys);
+        self
+    }
+
+    /// Trust built libraries that these keys signed. Such a library runs with
+    /// all the rights of the host. A builder key does not verify a package.
+    /// Adds to the keys of an earlier call.
+    pub fn builder_keys(mut self, keys: impl IntoIterator<Item = VerifyingKey>) -> Self {
+        self.trust.builders.extend(keys);
+        self
+    }
+
+    /// Accept packages and builds that have no signature, for development. Then
+    /// each person who can write to the storage can run code in this host.
+    ///
+    /// A signature that is there must still be of a trusted key.
+    pub fn allow_unsigned(mut self) -> Self {
+        self.trust.allow_unsigned = true;
+        self
+    }
+
+    /// Make the catalog. It does not touch the storage. With no keys and no
+    /// [`allow_unsigned`](Self::allow_unsigned), it fails.
     pub fn build(self) -> Result<Catalog, CatalogError> {
+        self.trust.check()?;
         let missing = |setting| CatalogError::MissingSetting { setting };
         Ok(Catalog {
             namespace: Name::new(self.namespace.ok_or(missing("namespace"))?)?,
             index: self.index.ok_or(missing("index"))?,
             blobs: self.blobs.ok_or(missing("blobs"))?,
             cache: Cache::new(self.cache.ok_or(missing("cache"))?),
+            trust: self.trust,
         })
     }
 }
@@ -215,5 +254,30 @@ impl Catalog {
             name: Name::new(package)?,
             version: Name::new(version)?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{FileBlobStore, FileIndex, SigningKey};
+
+    /// A mix-up of the two lists would let an author sign native code.
+    #[test]
+    fn each_key_goes_to_its_own_list() {
+        let key = |seed| SigningKey::from_bytes(&[seed; 32]).verifying_key();
+        let catalog = Catalog::builder()
+            .namespace("ns")
+            .index(FileIndex::new("index"))
+            .blobs(FileBlobStore::new("blobs"))
+            .cache("cache")
+            .author_keys([key(1)])
+            .builder_keys([key(2)])
+            .author_keys([key(3)])
+            .build()
+            .unwrap();
+        assert_eq!(catalog.trust.authors, [key(1), key(3)]);
+        assert_eq!(catalog.trust.builders, [key(2)]);
+        assert!(!catalog.trust.allow_unsigned);
     }
 }

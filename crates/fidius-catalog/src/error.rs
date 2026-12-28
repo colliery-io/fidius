@@ -27,6 +27,68 @@ pub enum CatalogError {
         setting: &'static str,
     },
 
+    /// The catalog has no key, and did not say that it accepts unsigned plugins.
+    #[error(
+        "the catalog trusts no key: give `author_keys` or `builder_keys`, or call \
+         `allow_unsigned` for development"
+    )]
+    NoKeys,
+
+    /// A package or a build has no signature, and the catalog needs one.
+    #[error("{what} has no signature")]
+    SignatureMissing {
+        /// The package or the build.
+        what: String,
+    },
+
+    /// The signature is not of a key that the catalog trusts for this use, or
+    /// the content changed after it.
+    #[error("{what} is not signed by a trusted key, or it changed after the signature")]
+    SignatureInvalid {
+        /// The package or the build.
+        what: String,
+    },
+
+    /// A package or a build is not the one that was asked for, whatever its
+    /// signature is.
+    #[error("{what} has a different {field}: {got}, not {expected}")]
+    Mismatch {
+        /// The package or the build that was asked for.
+        what: String,
+        /// What is different.
+        field: &'static str,
+        /// The value that was asked for.
+        expected: String,
+        /// The value in the package or the build.
+        got: String,
+    },
+
+    /// The [`Signer`](crate::Signer) failed.
+    #[error("cannot sign: {0}")]
+    Signing(Box<dyn std::error::Error + Send + Sync>),
+
+    /// `build.json` cannot be read, or has a format that this fidius does not
+    /// know.
+    #[error("build.json is not valid: {reason}")]
+    InvalidBuild {
+        /// What is wrong with it.
+        reason: String,
+    },
+
+    /// A package has something that its signature does not cover: a link, a
+    /// folder `target` or `.git`, an empty folder, a `*.sig` file other than the
+    /// `package.sig` of the package, or a name
+    /// that is not UTF-8 or has a backslash.
+    #[error("the signature of a package cannot cover {path:?}: remove it from the package")]
+    UncoveredFile {
+        /// The path in the package.
+        path: String,
+    },
+
+    /// The package cannot be read.
+    #[error(transparent)]
+    Package(fidius_core::package::PackageError),
+
     /// A name that a namespace, a package, a version or a plugin cannot have.
     #[error("invalid name '{name}': {reason}")]
     InvalidName {

@@ -204,6 +204,7 @@ async fn the_blob_store_works_with_the_file_index() {
         .index(index)
         .blobs(blobs.clone())
         .cache(tmp.path().join("cache"))
+        .allow_unsigned()
         .build()
         .unwrap();
     catalog.activate("blur", "2").await.unwrap();
@@ -305,6 +306,7 @@ async fn a_prune_with_a_wrong_prefix_deletes_nothing() {
             .index(ObjectIndex::new(store.clone(), prefix))
             .blobs(blobs.clone())
             .cache(tmp.path().join("cache"))
+            .allow_unsigned()
             .build()
             .unwrap()
     };

@@ -28,7 +28,8 @@
 //! in `testing` (feature `testing`).
 //!
 //! Storage is not trusted: a backend moves bytes, and it does not decide what
-//! may run.
+//! may run. Authors sign packages, and builders sign the libraries that they
+//! build from them. A [`Catalog`] has the keys that it trusts for each.
 //!
 //! The traits are async. The file backend needs a tokio runtime.
 
@@ -48,6 +49,8 @@ mod record;
 mod storage;
 #[cfg(feature = "testing")]
 pub mod testing;
+#[allow(dead_code)] // Publish and load (FIDIUS-T-0232, FIDIUS-T-0233) use it.
+mod trust;
 
 pub use catalog::{Catalog, CatalogBuilder, ListFilter};
 pub use digest::Digest;
@@ -56,3 +59,8 @@ pub use error::CatalogError;
 pub use file::{FileBlobStore, FileIndex};
 pub use name::{Name, PluginRef};
 pub use storage::{BlobStore, CatalogIndex, Published};
+pub use trust::Signer;
+
+/// The key types of `ed25519-dalek` 2, in the keys of a catalog and as a
+/// [`Signer`].
+pub use ed25519_dalek::{SigningKey, VerifyingKey};
