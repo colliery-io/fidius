@@ -505,6 +505,10 @@ impl PluginHost {
         options.refuse_sandbox("Python")?;
         options.refuse_host_functions("Python")?;
         let config = options.config.as_ref().map(|c| c.json()).transpose()?;
+        if options.sealed {
+            fidius_python::disable_bytecode()
+                .map_err(|e| LoadError::PythonLoad(e.to_string()))?;
+        }
         let py = match config {
             Some(config) => {
                 fidius_python::load_python_plugin_configured(dir, interface.python(), config)
@@ -515,6 +519,15 @@ impl PluginHost {
             fidius_python::PythonLoadError::InterfaceHashMismatch { got, expected, .. } => {
                 LoadError::InterfaceHashMismatch { got, expected }
             }
+            fidius_python::PythonLoadError::ModuleFromElsewhere {
+                module,
+                package,
+                loaded,
+            } => LoadError::PythonModuleTaken {
+                module,
+                package,
+                loaded,
+            },
             e => LoadError::PythonLoad(e.to_string()),
         })?;
         python_handle(dir, interface.python(), py)
@@ -549,6 +562,7 @@ impl PluginHost {
             config,
             options.grants,
             &options.host_functions,
+            !options.sealed,
         )
     }
 
@@ -782,12 +796,13 @@ impl PluginHost {
         if self.require_signature {
             signing::verify_package_signature(&dir, &self.trusted_keys)?;
         }
-        self.load_wasm_dir(&dir, descriptor, egress, config, caps_override, &[])
+        self.load_wasm_dir(&dir, descriptor, egress, config, caps_override, &[], true)
     }
 
     /// Load the WASM package in `dir`. The caller found it and checked its
-    /// signature.
+    /// signature. `precompiled`: use its `.cwasm`, if there is one.
     #[cfg(feature = "wasm")]
+    #[allow(clippy::too_many_arguments)]
     fn load_wasm_dir(
         &self,
         dir: &Path,
@@ -796,6 +811,7 @@ impl PluginHost {
         config: Option<&[u8]>,
         caps_override: Option<Vec<String>>,
         host_functions: &[crate::host_import::HostFunctions],
+        precompiled: bool,
     ) -> Result<crate::handle::PluginHandle, LoadError> {
         use crate::executor::wasm::{WasmComponentExecutor, WasmMethod};
 
@@ -842,7 +858,8 @@ impl PluginHost {
             .or_else(|| {
                 let sibling = dir.join(&wasm_meta.component).with_extension("cwasm");
                 sibling.exists().then_some(sibling)
-            });
+            })
+            .filter(|_| precompiled);
 
         let jit = |interface: String, methods, capabilities, info| -> Result<_, LoadError> {
             let bytes = std::fs::read(dir.join(&wasm_meta.component))?;

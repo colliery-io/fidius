@@ -195,6 +195,55 @@ pub enum CatalogError {
         runtime: &'static str,
     },
 
+    /// A Rust package has no build that this host can load.
+    #[error(
+        "{id} has no build for {platform}, ABI {abi_version}; it has: {}",
+        if .available.is_empty() { "none".to_string() } else { .available.join("; ") }
+    )]
+    NoBuild {
+        /// The version.
+        id: Box<PackageId>,
+        /// The platform of this host.
+        platform: String,
+        /// The fidius ABI version of this host.
+        abi_version: u32,
+        /// The builds that exist.
+        available: Vec<String>,
+    },
+
+    /// Each version of the package is a pre-release, so there is no latest one.
+    #[error("each version of '{name}' is a pre-release: name the version to load")]
+    NoRelease {
+        /// The package.
+        name: String,
+    },
+
+    /// Python has the entry module of the package from a different package or
+    /// version, and keeps it until the process ends.
+    #[error(
+        "cannot load {wanted}: this process has the Python module '{module}' from {loaded}. \
+         Python keeps one module for each name: restart the process to load {wanted}"
+    )]
+    PythonModuleInUse {
+        /// The module.
+        module: String,
+        /// The package that does not load.
+        wanted: String,
+        /// The package that has the module, and its file.
+        loaded: String,
+    },
+
+    /// Other users can write to the local cache.
+    #[error("other users can write to the cache {path}: use a folder of this user only")]
+    CacheNotPrivate {
+        /// The folder.
+        path: String,
+    },
+
+    /// The host could not load the plugin.
+    #[error(transparent)]
+    Load(fidius_host::LoadError),
+
     /// The active version cannot be removed.
     #[error("{id} is active: activate a different version, or deactivate the package, first")]
     VersionActive {

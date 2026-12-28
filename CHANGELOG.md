@@ -68,6 +68,12 @@
 - `Catalog::publish_folder` and `publish_archive` publish a package, and
   `add_build` adds a library that a builder compiled to a published version
   (FIDIUS-T-0232). `Catalog::fetch` gives a builder the verified source.
+- `Catalog::load` and `load_with` load a plugin of any runtime by name, and give
+  its typed client (FIDIUS-T-0233): `catalog.load("blur@1.2.0::BoxBlur")`. Each
+  load verifies the files in the local cache again. `load_latest` loads the
+  highest version. The features `python` and `wasm` of `fidius-catalog` turn on
+  the runtimes. Also `LoadOptions::sealed`, for a host that verifies the files
+  that it loads.
 - `fidius_core::package::prepare_package`, the step that adds the Python
   dependencies, to call before a sign. Also `is_signed` and `PackChange`.
 

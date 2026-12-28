@@ -19,9 +19,11 @@
 //! it ends, and a prune needs an exclusive one. The lock files stay, because a
 //! prune that deletes one can race with a process that opens it.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use crate::files::{age, failed, make_dir, open_lock, read_dir, TEMPORARY};
@@ -39,8 +41,14 @@ pub(crate) struct Cache {
 
 /// Keeps an entry of the cache from a prune until it drops.
 #[derive(Debug)]
-#[allow(dead_code)] // The load (FIDIUS-T-0233) holds it.
-pub(crate) struct Hold(File);
+pub(crate) struct Hold {
+    /// Of the lock file.
+    path: PathBuf,
+    _lock: File,
+}
+
+/// The holds of the plugins that this process loaded, by their lock file.
+static LOADED: Mutex<BTreeMap<PathBuf, Hold>> = Mutex::new(BTreeMap::new());
 
 impl Cache {
     pub(crate) fn new(dir: PathBuf) -> Self {
@@ -48,26 +56,100 @@ impl Cache {
     }
 
     /// The folder of an entry. It exists only when the entry is in the cache.
-    #[allow(dead_code)] // The load (FIDIUS-T-0233) calls it.
     pub(crate) fn path(&self, digest: &Digest) -> PathBuf {
         self.dir.join(digest.to_hex())
     }
 
     fn open_lock(&self, digest: &Digest) -> Result<(File, PathBuf), CatalogError> {
-        make_dir(&self.dir)?;
+        self.make()?;
         let path = self.dir.join(format!("{}{LOCK_SUFFIX}", digest.to_hex()));
         Ok((open_lock(&path)?, path))
     }
 
+    /// Make the folder of the cache, for this user only. Refuses one that other
+    /// users can write to: they could change a file after its check.
+    fn make(&self) -> Result<(), CatalogError> {
+        if !self.dir.is_dir() {
+            if let Some(parent) = self.dir.parent().filter(|p| *p != Path::new("")) {
+                make_dir(parent)?;
+            }
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            match builder.create(&self.dir) {
+                Err(e) if e.kind() != ErrorKind::AlreadyExists => {
+                    return Err(failed("make the folder", &self.dir)(e))
+                }
+                _ => {}
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = fs::metadata(&self.dir).map_err(failed("read", &self.dir))?;
+            if meta.permissions().mode() & 0o022 != 0 {
+                return Err(CatalogError::CacheNotPrivate {
+                    path: self.dir.display().to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Use an entry, before its folder is read or made. Waits for a prune of
     /// it to end.
-    #[allow(dead_code)] // The load (FIDIUS-T-0233) calls it.
     pub(crate) fn hold(&self, digest: &Digest) -> Result<Hold, CatalogError> {
         let (file, path) = self.open_lock(digest)?;
         file.lock_shared().map_err(failed("lock", &path))?;
         file.set_modified(SystemTime::now())
             .map_err(failed("write", &path))?;
-        Ok(Hold(file))
+        Ok(Hold { path, _lock: file })
+    }
+
+    /// Hold an entry until the process ends. One lock file for each entry stays
+    /// open, whatever the number of loads.
+    pub(crate) fn keep(&self, hold: Hold) {
+        let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+        loaded.entry(hold.path.clone()).or_insert(hold);
+    }
+
+    /// Add an entry. `fill` puts its files into an empty folder; when it fails,
+    /// the cache does not change. A load at the same time can add it first: its
+    /// folder stays. The caller holds the entry.
+    pub(crate) fn add(
+        &self,
+        digest: &Digest,
+        fill: impl FnOnce(&Path) -> Result<(), CatalogError>,
+    ) -> Result<(), CatalogError> {
+        self.make()?;
+        let work = tempfile::Builder::new()
+            .prefix(TEMPORARY)
+            .tempdir_in(&self.dir)
+            .map_err(failed("make a folder in", &self.dir))?;
+        let entry = work.path().join("entry");
+        fs::create_dir(&entry).map_err(failed("make the folder", &entry))?;
+        fill(&entry)?;
+        for_this_user(&entry)?;
+        let path = self.path(digest);
+        match fs::rename(&entry, &path) {
+            Err(e) if !path.is_dir() => Err(failed("write", &path)(e)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Delete an entry that no process holds. Gives `false` when one does.
+    pub(crate) fn discard(&self, digest: &Digest) -> Result<bool, CatalogError> {
+        let (lock, lock_path) = self.open_lock(digest)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Ok(false),
+            Err(fs::TryLockError::Error(e)) => return Err(failed("lock", &lock_path)(e)),
+        }
+        let path = self.path(digest);
+        if path.exists() {
+            remove_entry(&self.dir, &path)?;
+        }
+        Ok(true)
     }
 
     /// Delete the entries that no process holds and that were last used at
@@ -115,6 +197,24 @@ impl Cache {
         }
         Ok(())
     }
+}
+
+/// Take the rights of other users away. An archive can have any mode, and the
+/// signature does not cover it.
+fn for_this_user(path: &Path) -> Result<(), CatalogError> {
+    let is_dir = path.is_dir();
+    if is_dir {
+        for item in fs::read_dir(path).map_err(failed("read", path))? {
+            for_this_user(&item.map_err(failed("read", path))?.path())?;
+        }
+    }
+    #[cfg(unix)]
+    {
+        let mode = if is_dir { 0o700 } else { 0o600 };
+        let permissions = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        fs::set_permissions(path, permissions).map_err(failed("write", path))?;
+    }
+    Ok(())
 }
 
 /// Delete an entry. It gets a different name first, so a crash leaves no entry

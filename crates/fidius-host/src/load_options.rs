@@ -106,6 +106,7 @@ impl std::fmt::Debug for PluginInterface {
 /// | [`grants`](Self::grants) | no | no | yes |
 /// | `egress` | no | no | yes |
 /// | [`bind`](Self::bind) | yes | no | yes |
+/// | [`sealed`](Self::sealed) | yes | yes | yes |
 #[derive(Default)]
 pub struct LoadOptions {
     pub(crate) config: Option<Config>,
@@ -113,6 +114,7 @@ pub struct LoadOptions {
     #[cfg(feature = "wasm")]
     pub(crate) egress: Option<Arc<dyn crate::executor::wasm::EgressPolicy>>,
     pub(crate) host_functions: Vec<HostFunctions>,
+    pub(crate) sealed: bool,
 }
 
 /// A config in the form of each runtime. The runtime is not known when the
@@ -197,6 +199,19 @@ impl LoadOptions {
     /// different ones fail the load.
     pub fn bind(mut self, functions: HostFunctions) -> Self {
         self.host_functions.push(functions);
+        self
+    }
+
+    /// Load a package that must stay as its author signed it, for a caller that
+    /// checks its files again at the next load. The plugin catalog uses it.
+    ///
+    /// - Python: the interpreter writes no bytecode (`__pycache__`) from now
+    ///   on, for the whole process.
+    /// - WASM: the host compiles the component. It does not use a precompiled
+    ///   `.cwasm`, which is native code that the sandbox does not hold.
+    /// - Native: no effect.
+    pub fn sealed(mut self) -> Self {
+        self.sealed = true;
         self
     }
 

@@ -34,7 +34,7 @@ use crate::trust::{
 };
 use crate::{
     BlobRef, Build, Catalog, CatalogError, Digest, Entry, Manifest, Name, PackageId, Published,
-    Signer,
+    Signer, PLATFORM,
 };
 
 /// How many times to store bytes again that a prune took away.
@@ -74,6 +74,19 @@ pub struct NewBuild {
     /// The fidius ABI version of the library
     /// (`fidius_core::descriptor::ABI_VERSION` of the plugin's fidius).
     pub abi_version: u32,
+}
+
+impl NewBuild {
+    /// A build for the platform and the ABI version of this process: for a
+    /// builder that runs on the platform that it builds for.
+    pub fn for_this_platform(library: impl Into<Bytes>, source_digest: Digest) -> Self {
+        Self {
+            library: library.into(),
+            source_digest,
+            platform: PLATFORM.to_string(),
+            abi_version: fidius_core::descriptor::ABI_VERSION,
+        }
+    }
 }
 
 /// Bytes and their digest.
@@ -428,7 +441,7 @@ fn temporary_dir(parent: Option<&Path>) -> Result<tempfile::TempDir, CatalogErro
 
 /// Unpack an archive into `dest`, with the limits of fidius. The archive names
 /// the folder, and one of that name is deleted. So `dest` must be empty.
-fn unpack(archive: &[u8], dest: &Path) -> Result<PathBuf, CatalogError> {
+pub(crate) fn unpack(archive: &[u8], dest: &Path) -> Result<PathBuf, CatalogError> {
     let file = tempfile::NamedTempFile::new()
         .map_err(|e| CatalogError::storage("make a temporary file", e))?;
     fs::write(file.path(), archive).map_err(failed("write", file.path()))?;

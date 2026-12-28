@@ -25,6 +25,7 @@
 
 use std::sync::Once;
 
+use pyo3::prelude::*;
 use tracing::trace;
 
 static INIT: Once = Once::new();
@@ -43,4 +44,11 @@ pub fn ensure_initialized() {
             trace!("embedded Python interpreter is ready");
         });
     });
+}
+
+/// Tell the interpreter to write no bytecode files (`__pycache__`) from now on.
+/// It is for the whole process: plugins import modules also after their load.
+pub fn disable_bytecode() -> PyResult<()> {
+    ensure_initialized();
+    Python::attach(|py| py.import("sys")?.setattr("dont_write_bytecode", true))
 }

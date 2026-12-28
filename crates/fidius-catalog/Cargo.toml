@@ -7,6 +7,10 @@ license = "Apache-2.0"
 repository = "https://github.com/colliery-io/fidius"
 
 [features]
+# Load Python and WASM packages. Without them, a list has these packages, and a
+# load fails.
+python = ["fidius-host/python"]
+wasm = ["fidius-host/wasm"]
 # The test suite that each storage backend must pass (`fidius_catalog::testing`).
 # For the tests of a host that writes its own backend.
 testing = ["tokio/time"]
@@ -18,6 +22,7 @@ postgres = ["dep:diesel", "dep:deadpool-diesel"]
 
 [dependencies]
 fidius-core = { path = "../fidius-core", version = "0.6.1" }
+fidius-host = { path = "../fidius-host", version = "0.6.1" }
 async-trait = { workspace = true }
 # In the signatures of `BlobStore`.
 bytes = "1"
@@ -45,6 +50,11 @@ tar = { workspace = true }
 # `tokio`: a slow store, for the tests of changes at the same time.
 object_store = { version = "0.14", default-features = false, features = ["tokio"] }
 fidius-catalog = { path = ".", features = ["testing"] }
+fidius-macro = { path = "../fidius-macro" }
+fidius-test = { path = "../fidius-test" }
+pyo3 = { workspace = true }
+# The interface and the native plugin of the load tests.
+test-plugin-smoke = { path = "../../tests/test-plugin-smoke", features = ["host"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 toml = { workspace = true }
 
