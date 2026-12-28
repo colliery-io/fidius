@@ -43,7 +43,7 @@ fn unbound_host_interface_is_a_typed_error_not_a_crash() {
         .into_iter()
         .find(|p| p.info.name == "DeferrablePlugin")
         .expect("plugin");
-    let handle = PluginHandle::from_loaded(plugin);
+    let handle = PluginHandle::from_loaded(plugin).unwrap();
 
     // The plugin loads and runs with no host bound.
     let bound: bool = handle.call_method(METHOD_HOST_BOUND, &()).expect("call");
@@ -87,7 +87,7 @@ fn plugin_without_host_interfaces_loads_and_runs_unchanged() {
         .into_iter()
         .find(|p| p.info.name == "BasicCalculator")
         .expect("calculator");
-    let handle = PluginHandle::from_loaded(plugin);
+    let handle = PluginHandle::from_loaded(plugin).unwrap();
     let sum: i64 = handle
         .call_method(1, &(2i64, 3i64))
         .expect("add_direct unchanged");

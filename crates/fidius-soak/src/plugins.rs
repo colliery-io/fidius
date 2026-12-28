@@ -148,6 +148,7 @@ pub fn load_native(dir: &Path, name: &str) -> PluginHandle {
         host.load(name)
             .unwrap_or_else(|e| panic!("load {name}: {e}")),
     )
+    .unwrap()
 }
 
 impl Plugins {
@@ -175,7 +176,7 @@ impl Plugins {
             .into_iter()
             .find(|p| p.info.name == "DeferrablePlugin")
             .expect("DeferrablePlugin");
-        let hostcall = Arc::new(PluginHandle::from_loaded(plugin));
+        let hostcall = Arc::new(PluginHandle::from_loaded(plugin).unwrap());
 
         let contract_host = Arc::new(ContractCounter::default());
         let contract_native = {
@@ -194,7 +195,7 @@ impl Plugins {
             )
             .expect("bind ContractHost");
             assert!(bound, "NativeProvider does not import ContractHost");
-            Arc::new(PluginHandle::from_loaded(plugin))
+            Arc::new(PluginHandle::from_loaded(plugin).unwrap())
         };
 
         #[cfg(feature = "wasm")]

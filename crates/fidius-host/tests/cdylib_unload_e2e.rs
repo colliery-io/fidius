@@ -167,7 +167,7 @@ fn load(dir: &Path, workers: Option<u32>) -> PluginHandle {
     }
     .build()
     .unwrap();
-    PluginHandle::from_loaded(host.load(PLUGIN).expect("load"))
+    PluginHandle::from_loaded(host.load(PLUGIN).expect("load")).unwrap()
 }
 
 /// Run `f` on a thread of its own, with a host tokio runtime, and wait for
@@ -257,7 +257,7 @@ fn a_stop_joins_the_runtime_threads_and_the_next_call_starts_it_again() {
             .load(PLUGIN)
             .unwrap();
         let lib = Arc::clone(&loaded.library);
-        let h = PluginHandle::from_loaded(loaded);
+        let h = PluginHandle::from_loaded(loaded).unwrap();
         // Before any call: never started.
         assert_eq!(stop(&lib, 1000), 0);
         rt.block_on(async {
@@ -294,7 +294,7 @@ fn after_a_stop_the_runtime_starts_again_with_the_host_worker_count() {
             .load(PLUGIN)
             .unwrap();
         let lib = Arc::clone(&loaded.library);
-        let h = PluginHandle::from_loaded(loaded);
+        let h = PluginHandle::from_loaded(loaded).unwrap();
         rt.block_on(async {
             let n: u64 = h.call_method_async(WORKERS, &()).await.unwrap();
             assert_eq!(n, 3);
@@ -395,7 +395,8 @@ fn a_library_without_the_stop_export_unloads_as_before() {
         let dir = copy.dir.clone();
         on_own_thread(move |_| {
             let host = PluginHost::builder().search_path(&dir).build().unwrap();
-            let h = PluginHandle::from_loaded(host.load("DeferrablePlugin").expect("load"));
+            let h =
+                PluginHandle::from_loaded(host.load("DeferrablePlugin").expect("load")).unwrap();
             assert!(h.info().name == "DeferrablePlugin");
         });
         if cfg!(target_os = "macos") {

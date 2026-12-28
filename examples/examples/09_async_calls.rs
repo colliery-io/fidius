@@ -86,7 +86,7 @@ fn load_native() -> PluginHandle {
         .build()
         .expect("build the host");
     let plugin = host.load("SleepyWorker").expect("load the native plugin");
-    PluginHandle::from_loaded(plugin)
+    PluginHandle::from_loaded(plugin).expect("the plugin needs no config")
 }
 
 /// Build the WASI 0.3 component, put it in a package directory, and load it.

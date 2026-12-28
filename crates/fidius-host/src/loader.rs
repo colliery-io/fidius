@@ -58,6 +58,22 @@ pub struct LoadedPlugin {
 unsafe impl Send for LoadedPlugin {}
 unsafe impl Sync for LoadedPlugin {}
 
+impl LoadedPlugin {
+    /// The metadata of a method (`#[method_meta]`), as
+    /// `PluginHandle::method_metadata` gives it. It needs no instance, so it also
+    /// works for a plugin that needs a config.
+    pub fn method_metadata(&self, method_id: u32) -> Vec<(&str, &str)> {
+        // SAFETY: the descriptor is valid while `library` is loaded.
+        unsafe { crate::executor::cdylib::method_metadata(&*self.descriptor, method_id) }
+    }
+
+    /// The metadata of the trait (`#[trait_meta]`). It needs no instance.
+    pub fn trait_metadata(&self) -> Vec<(&str, &str)> {
+        // SAFETY: the descriptor is valid while `library` is loaded.
+        unsafe { crate::executor::cdylib::trait_metadata(&*self.descriptor) }
+    }
+}
+
 impl std::fmt::Debug for LoadedPlugin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LoadedPlugin")

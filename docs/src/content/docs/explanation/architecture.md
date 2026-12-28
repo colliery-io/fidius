@@ -182,13 +182,13 @@ boundary, which is undefined behavior. Serialization errors become
 `STATUS_SERIALIZATION_ERROR` (-2). Plugin logic errors become
 `STATUS_PLUGIN_ERROR` (-3) with a serialized `PluginError` in the output buffer.
 
-### No Code Until First Call
+### No Plugin Code During the Load
 
 The host's load sequence executes no plugin code. It reads static data
 (descriptors, vtable pointers, string constants) from the dylib's memory.
 The `fidius_get_registry()` function only collects already-initialized statics.
-The first actual plugin code execution happens when the host calls a method
-through the vtable.
+The first plugin code runs when the host makes a `PluginHandle`: the plugin then
+constructs its instance, with `configure` when it has a config.
 
 ### Explicit Contracts
 

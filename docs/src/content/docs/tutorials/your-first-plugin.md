@@ -275,7 +275,7 @@ fn main() {
     println!("  Version: {}", loaded.info.interface_version);
 
     // Wrap in a CalculatorClient for typed, named method calls.
-    let handle = PluginHandle::from_loaded(loaded);
+    let handle = PluginHandle::from_loaded(loaded).expect("the plugin needs no config");
     let client = CalculatorClient::from_handle(handle).expect("the plugin has this interface");
 
     // Call add by name with strongly-typed arguments.

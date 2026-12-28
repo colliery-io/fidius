@@ -17,11 +17,15 @@
 - `<Trait>Client::from_handle` gives a `Result<Self, LoadError>` (FIDIUS-T-0243).
   Add a `?`. It refuses a plugin that does not have the interface of the client,
   see Fixed.
-- `LoadError` has two new variants, `InterfaceNameMismatch` and `MethodMoved`. A
-  `match` with no `_` arm needs them.
+- `PluginHandle::from_loaded` gives a `Result<Self, LoadError>` (FIDIUS-T-0242).
+  Add a `?`. `CdylibExecutor::from_loaded` and `from_loaded_with_config` do too.
+- `LoadError` has three new variants, `InterfaceNameMismatch`, `MethodMoved` and
+  `ConfigRefused`. A `match` with no `_` arm needs them.
 
 ### Added
 
+- `LoadedPlugin::method_metadata` and `trait_metadata` (FIDIUS-T-0242). They need
+  no instance, so they also work for a plugin that needs a config.
 - A native or WASM plugin can leave out an `#[optional]` method of the interface
   that it builds against (FIDIUS-T-0240). It did not compile before.
 - `client_stream` in `fidius-core` and in the `fidius` facade, for WASM builds
@@ -36,6 +40,12 @@
 
 ### Fixed
 
+- **A native plugin with a config could end the host process** (FIDIUS-T-0242).
+  With no config, or one that does not decode, the first call used a null
+  instance. A panic in `configure` ended the process at once. Each one now gives
+  `LoadError::ConfigRefused`. A panic in the `Drop` of a plugin ended the process
+  too, and does not now. For the panics, build the plugin again. `fidius test`
+  says that a plugin that needs a config is not tested. It crashed before.
 - **A host could call the wrong method of a native plugin** (FIDIUS-T-0243). The
   typed client did not check the plugin. With a plugin of another interface, or
   one built before the methods of the trait moved, a call ran another method,

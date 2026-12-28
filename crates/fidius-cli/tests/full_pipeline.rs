@@ -346,7 +346,7 @@ description = "E2E test plugin"
     let loaded_name = loaded.info.name.clone();
     let loaded_iface = loaded.info.interface_name.clone();
 
-    let handle = fidius_host::PluginHandle::from_loaded(loaded);
+    let handle = fidius_host::PluginHandle::from_loaded(loaded).unwrap();
 
     let input = ("hello".to_string(),);
 

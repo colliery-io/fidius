@@ -91,7 +91,7 @@ fn build_and_load_package() {
     assert_eq!(loaded.info.interface_name, "Calculator");
 
     // Call a method
-    let handle = fidius_host::PluginHandle::from_loaded(loaded);
+    let handle = fidius_host::PluginHandle::from_loaded(loaded).unwrap();
 
     #[derive(serde::Serialize)]
     struct AddInput {
