@@ -46,6 +46,9 @@
 - `fidius_catalog::Catalog` lists the plugins of a namespace, changes the active
   version, removes a version, and prunes unused bytes from the store and from
   the local cache (FIDIUS-T-0234).
+- The feature `postgres` of `fidius-catalog`: the index and the bytes in
+  Postgres, and the migration for their tables (FIDIUS-T-0235). It takes a
+  `deadpool-diesel` 0.7 pool.
 - `fidius_python::load_python_plugin_exact`.
 - `fidius_core::package::prepare_package`, the step that adds the Python
   dependencies, to call before a sign. Also `is_signed` and `PackChange`.

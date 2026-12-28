@@ -11,11 +11,17 @@ repository = "https://github.com/colliery-io/fidius"
 # For the tests of a host that writes its own backend.
 testing = ["tokio/time"]
 
+# The index and the bytes in Postgres.
+postgres = ["dep:diesel", "dep:deadpool-diesel"]
+
 [dependencies]
 fidius-core = { path = "../fidius-core", version = "0.6.1" }
 async-trait = { workspace = true }
 # In the signatures of `BlobStore`.
 bytes = "1"
+# The host must use the same versions: see the docs of the module `postgres`.
+deadpool-diesel = { version = "0.7", features = ["postgres"], optional = true }
+diesel = { version = "2.3", default-features = false, features = ["postgres"], optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -28,3 +34,7 @@ tokio = { workspace = true, features = ["rt"] }
 fidius-catalog = { path = ".", features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 toml = { workspace = true }
+
+[[test]]
+name = "postgres"
+required-features = ["postgres"]

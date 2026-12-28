@@ -135,6 +135,24 @@ pub enum CatalogError {
         got: Digest,
     },
 
+    /// Other clients changed the package at each try.
+    #[error("the package '{name}' is busy: other clients change it. Try again")]
+    Busy {
+        /// The package.
+        name: String,
+    },
+
+    /// A newer fidius made the tables. This one does not know them.
+    #[error(
+        "the tables of the catalog have version {found}; this fidius knows {known}: update it"
+    )]
+    NewerTables {
+        /// The version of the tables.
+        found: i32,
+        /// The newest version that this fidius knows.
+        known: i32,
+    },
+
     /// The storage failed: a file, a network or a database error.
     #[error("{action}: {source}")]
     Storage {
