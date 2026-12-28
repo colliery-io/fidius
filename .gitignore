@@ -15,6 +15,7 @@ tests/wasm-fixtures/**/bindings.rs
 __pycache__/
 tests/wasm-fixtures/records-greeter/wit/
 tests/wasm-fixtures/keyword-fields/wit/
+tests/bdd/*/wit/
 
 # Metis transient code-index dirty marker
 .metis/.index-dirty
