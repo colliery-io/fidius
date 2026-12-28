@@ -26,6 +26,8 @@ use crate::Host;
 /// methods it has of `say`, `name` and `whisper`.
 macro_rules! host_interface {
     ($module:ident, $trait:ident, $client:ident, [$($call:ident),*], { $($body:tt)* }) => {
+        // The host uses the client that the macro makes, not the trait.
+        #[allow(dead_code)]
         mod $module {
             #[fidius::plugin_interface(version = 2, buffer = PluginAllocated)]
             pub trait $trait: Send + Sync { $($body)* }
@@ -89,6 +91,7 @@ host_interface!(three, Speaker, SpeakerClient, [say, one, two, three], {
     fn three(&self) -> String;
 });
 
+#[allow(dead_code)]
 mod record {
     #[derive(serde::Serialize, serde::Deserialize)]
     pub struct Size {

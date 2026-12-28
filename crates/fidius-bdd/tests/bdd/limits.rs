@@ -365,7 +365,9 @@ fn wide_grants(host: &mut Host) {
 
 pub fn the_host_loads_it(host: &mut Host) {
     for grant in std::mem::take(&mut host.limits.answers) {
-        let load = host.limits.load(&EXPLORER, &[grant.clone()], |host| host);
+        let load = host
+            .limits
+            .load(&EXPLORER, std::slice::from_ref(&grant), |host| host);
         let error = load
             .err()
             .unwrap_or_else(|| panic!("the host accepted {grant:?}"));
