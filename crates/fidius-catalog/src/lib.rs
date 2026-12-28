@@ -41,6 +41,7 @@ mod error;
 mod file;
 mod files;
 mod load;
+mod manager;
 mod name;
 #[cfg(feature = "object-store")]
 pub mod object;
@@ -60,6 +61,7 @@ pub use entry::{BlobRef, Build, Entry, Listed, Manifest, Package, PackageId};
 pub use error::CatalogError;
 pub use file::{FileBlobStore, FileIndex};
 pub use load::PLATFORM;
+pub use manager::{CatalogManager, PluginManager, Unloaded};
 pub use name::{Name, PluginRef};
 pub use publish::{FetchedPackage, NewBuild, Publication};
 pub use storage::{BlobStore, CatalogIndex, Published};

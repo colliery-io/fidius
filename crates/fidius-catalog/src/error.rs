@@ -211,6 +211,14 @@ pub enum CatalogError {
         available: Vec<String>,
     },
 
+    /// A [`PluginManager`](crate::PluginManager) has the plugin already, and
+    /// cannot say if it has the same options.
+    #[error("{id} is loaded already: use `load` to get it, or unload it first")]
+    AlreadyLoaded {
+        /// The version.
+        id: Box<PackageId>,
+    },
+
     /// Each version of the package is a pre-release, so there is no latest one.
     #[error("each version of '{name}' is a pre-release: name the version to load")]
     NoRelease {

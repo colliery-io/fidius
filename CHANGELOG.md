@@ -74,6 +74,9 @@
   highest version. The features `python` and `wasm` of `fidius-catalog` turn on
   the runtimes. Also `LoadOptions::sealed`, for a host that verifies the files
   that it loads.
+- The trait `PluginManager` and its implementation `CatalogManager`
+  (FIDIUS-T-0258): load, load the latest and unload plugins by name. The parts of
+  a host share one client of a plugin.
 - `fidius_core::package::prepare_package`, the step that adds the Python
   dependencies, to call before a sign. Also `is_signed` and `PackChange`.
 
