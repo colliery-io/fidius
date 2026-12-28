@@ -1,0 +1,20 @@
+[package]
+name = "marked"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Two plugins with the same name.
+[features]
+host = ["fidius/host"]
+trusted = []
+intruder = []
+
+[dependencies]
+fidius = { path = "../../../crates/fidius" }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wit-bindgen = "0.44"

@@ -1268,43 +1268,14 @@ fn generate_shims(
                         buf_cap: u32,
                         out_len: *mut u32,
                     ) -> i32 {
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            let __state = unsafe { &mut *((*handle).state as *mut #state_ty) };
-                            let __buf = unsafe {
-                                ::core::slice::from_raw_parts_mut(buf_ptr, buf_cap as usize)
-                            };
-                            match __state.next_into(__buf) {
-                                #crate_path::stream_ffi::NextStatus::Item(__n) => {
-                                    unsafe { *out_len = __n as u32; }
-                                    #crate_path::status::STATUS_OK
-                                }
-                                #crate_path::stream_ffi::NextStatus::End => {
-                                    #crate_path::status::STATUS_STREAM_END
-                                }
-                                #crate_path::stream_ffi::NextStatus::TooSmall(__need) => {
-                                    unsafe { *out_len = __need as u32; }
-                                    #crate_path::status::STATUS_BUFFER_TOO_SMALL
-                                }
-                                #crate_path::stream_ffi::NextStatus::SerErr => {
-                                    #crate_path::status::STATUS_SERIALIZATION_ERROR
-                                }
-                            }
-                        }));
-                        match result {
-                            ::core::result::Result::Ok(s) => s,
-                            ::core::result::Result::Err(_) => #crate_path::status::STATUS_PANIC,
-                        }
+                        unsafe { #crate_path::stream_ffi::next_status::<#out_item>(handle, buf_ptr, buf_cap, out_len) }
                     }
 
                     #[cfg(not(target_family = "wasm"))]
                     unsafe extern "C" fn #drop_name(
                         handle: *mut #crate_path::stream_ffi::FidiusStreamHandle,
                     ) {
-                        if handle.is_null() { return; }
-                        unsafe {
-                            let __h = Box::from_raw(handle);
-                            drop(Box::from_raw(__h.state as *mut #state_ty));
-                        }
+                        unsafe { #crate_path::stream_ffi::drop_handle::<#out_item>(handle) }
                     }
 
                     // Init shim: `ClientStreamFn` shape — takes the input producer handle,
@@ -1377,45 +1348,15 @@ fn generate_shims(
                         buf_cap: u32,
                         out_len: *mut u32,
                     ) -> i32 {
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            let __state = unsafe { &mut *((*handle).state as *mut #state_ty) };
-                            let __buf = unsafe {
-                                ::core::slice::from_raw_parts_mut(buf_ptr, buf_cap as usize)
-                            };
-                            match __state.next_into(__buf) {
-                                #crate_path::stream_ffi::NextStatus::Item(__n) => {
-                                    unsafe { *out_len = __n as u32; }
-                                    #crate_path::status::STATUS_OK
-                                }
-                                #crate_path::stream_ffi::NextStatus::End => {
-                                    #crate_path::status::STATUS_STREAM_END
-                                }
-                                #crate_path::stream_ffi::NextStatus::TooSmall(__need) => {
-                                    unsafe { *out_len = __need as u32; }
-                                    #crate_path::status::STATUS_BUFFER_TOO_SMALL
-                                }
-                                #crate_path::stream_ffi::NextStatus::SerErr => {
-                                    #crate_path::status::STATUS_SERIALIZATION_ERROR
-                                }
-                            }
-                        }));
-                        match result {
-                            ::core::result::Result::Ok(s) => s,
-                            ::core::result::Result::Err(_) => #crate_path::status::STATUS_PANIC,
-                        }
+                        unsafe { #crate_path::stream_ffi::next_status::<#item_ty>(handle, buf_ptr, buf_cap, out_len) }
                     }
 
                     #[cfg(not(target_family = "wasm"))]
                     unsafe extern "C" fn #drop_name(
                         handle: *mut #crate_path::stream_ffi::FidiusStreamHandle,
                     ) {
-                        if handle.is_null() { return; }
-                        // Reclaim the handle box + the producer it owns (guest
-                        // frees its own allocations — never the host).
-                        unsafe {
-                            let __h = Box::from_raw(handle);
-                            drop(Box::from_raw(__h.state as *mut #state_ty));
-                        }
+                        // The guest frees its own allocations, never the host.
+                        unsafe { #crate_path::stream_ffi::drop_handle::<#item_ty>(handle) }
                     }
 
                     #[cfg(not(target_family = "wasm"))]

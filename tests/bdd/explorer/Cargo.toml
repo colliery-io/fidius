@@ -1,0 +1,20 @@
+[package]
+name = "explorer"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+host = ["fidius/host"]
+# With `fetch`. Its component imports `wasi:http`, which a host can refuse at the
+# load, so the other plugin has no `fetch`.
+http = []
+
+[dependencies]
+fidius = { path = "../../../crates/fidius" }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wit-bindgen = "0.44"

@@ -32,6 +32,9 @@ quote = { workspace = true }
 proc-macro2 = { workspace = true }
 
 [dev-dependencies]
+# `python-stub` must agree with the interface macro (FIDIUS-T-0255).
+fidius = { path = "../fidius" }
+serde = { workspace = true }
 assert_cmd = "2"
 predicates = "3"
 tempfile = "3"

@@ -31,7 +31,10 @@
 //!                              (The guest holds the serialized item across the
 //!                              retry, so no item is lost.)
 //!   STATUS_PLUGIN_ERROR      → buf[..out_len] is a bincode `PluginError`.
-//!   STATUS_SERIALIZATION_ERROR / STATUS_PANIC → as usual.
+//!   STATUS_PANIC             → buf[..out_len] is the bincode `String` of the panic
+//!                              message (FIDIUS-T-0256). It can need a larger
+//!                              buffer first, as an item does.
+//!   STATUS_SERIALIZATION_ERROR → as usual.
 //! (handle.drop_fn)(handle);  // run once: drops the producer + frees the handle
 //! ```
 //!
@@ -84,6 +87,8 @@ pub struct StreamState<T> {
     stream: crate::stream_marker::Stream<T>,
     /// The current item awaiting delivery; `None` between items.
     pending: Option<T>,
+    /// The message of a panic of the producer. The stream is over then.
+    panicked: Option<String>,
 }
 
 impl<T: Serialize> StreamState<T> {
@@ -92,6 +97,7 @@ impl<T: Serialize> StreamState<T> {
         Self {
             stream,
             pending: None,
+            panicked: None,
         }
     }
 
@@ -119,6 +125,76 @@ impl<T: Serialize> StreamState<T> {
         }
         self.pending = None;
         NextStatus::Item(size)
+    }
+}
+
+/// The `next` of a [`FidiusStreamHandle`] whose state is a [`StreamState<T>`]. A
+/// panic of the producer does not cross the C boundary: the host gets its message.
+///
+/// # Safety
+/// `handle` must be live, with a boxed `StreamState<T>` as its state. `buf` must
+/// have `cap` writable bytes, and `out_len` must be writable.
+pub unsafe fn next_status<T: Serialize>(
+    handle: *mut FidiusStreamHandle,
+    buf: *mut u8,
+    cap: u32,
+    out_len: *mut u32,
+) -> i32 {
+    use crate::status::*;
+
+    let state = &mut *((*handle).state as *mut StreamState<T>);
+    let buf = core::slice::from_raw_parts_mut(buf, cap as usize);
+    if state.panicked.is_none() {
+        let next = std::panic::AssertUnwindSafe(|| state.next_into(buf));
+        match std::panic::catch_unwind(next) {
+            Ok(NextStatus::Item(size)) => {
+                *out_len = size as u32;
+                return STATUS_OK;
+            }
+            Ok(NextStatus::End) => return STATUS_STREAM_END,
+            Ok(NextStatus::TooSmall(size)) => {
+                *out_len = size as u32;
+                return STATUS_BUFFER_TOO_SMALL;
+            }
+            Ok(NextStatus::SerErr) => return STATUS_SERIALIZATION_ERROR,
+            Err(payload) => {
+                let message = payload
+                    .downcast_ref::<&str>()
+                    .map(|s| s.to_string())
+                    .or_else(|| payload.downcast_ref::<String>().cloned());
+                state.panicked = Some(message.unwrap_or_else(|| "unknown panic".to_string()));
+                // Its own drop could panic too.
+                core::mem::forget(payload);
+            }
+        }
+    }
+    let Ok(message) = crate::wire::serialize(&state.panicked.as_deref().unwrap_or_default()) else {
+        *out_len = 0;
+        return STATUS_PANIC;
+    };
+    *out_len = message.len() as u32;
+    if message.len() > buf.len() {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    buf[..message.len()].copy_from_slice(&message);
+    STATUS_PANIC
+}
+
+/// The `drop_fn` of such a handle. A panic in the drop of the producer does not
+/// cross the C boundary.
+///
+/// # Safety
+/// `handle` is null, or a boxed handle whose state is a boxed `StreamState<T>`.
+/// Nothing uses it after this call.
+pub unsafe fn drop_handle<T>(handle: *mut FidiusStreamHandle) {
+    if handle.is_null() {
+        return;
+    }
+    let handle = Box::from_raw(handle);
+    let state = Box::from_raw(handle.state as *mut StreamState<T>);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(state)));
+    if let Err(payload) = result {
+        core::mem::forget(payload);
     }
 }
 
@@ -191,6 +267,79 @@ impl<T> Drop for HostStream<T> {
     fn drop(&mut self) {
         // SAFETY: the handle is valid + owned; `drop_fn` is called exactly once.
         unsafe { ((*self.handle).drop_fn)(self.handle) };
+    }
+}
+
+#[cfg(test)]
+mod stream_state_tests {
+    use super::*;
+    use crate::status::*;
+    use crate::stream_marker::Stream;
+
+    unsafe extern "C" fn next(
+        handle: *mut FidiusStreamHandle,
+        buf: *mut u8,
+        cap: u32,
+        out_len: *mut u32,
+    ) -> i32 {
+        next_status::<u64>(handle, buf, cap, out_len)
+    }
+
+    unsafe extern "C" fn drop_fn(handle: *mut FidiusStreamHandle) {
+        drop_handle::<u64>(handle)
+    }
+
+    fn handle(stream: Stream<u64>) -> *mut FidiusStreamHandle {
+        Box::into_raw(Box::new(FidiusStreamHandle {
+            next,
+            drop_fn,
+            state: Box::into_raw(Box::new(StreamState::new(stream))) as *mut c_void,
+        }))
+    }
+
+    /// One pull into a buffer of `cap` bytes: the status and what is in it.
+    fn pull(handle: *mut FidiusStreamHandle, cap: usize) -> (i32, u32, Vec<u8>) {
+        let mut buf = vec![0; cap];
+        let mut len = 0;
+        // SAFETY: the handle is live, and the buffer has `cap` bytes.
+        let status = unsafe { next(handle, buf.as_mut_ptr(), cap as u32, &mut len) };
+        (status, len, buf)
+    }
+
+    #[test]
+    fn a_panic_gives_its_message_also_when_the_buffer_is_too_small() {
+        let handle = handle(Stream::from_iter((0..2u64).map(|item| {
+            assert!(item == 0, "a long message about item {item}");
+            item
+        })));
+        assert_eq!(pull(handle, 8).0, STATUS_OK);
+        let (status, need, _) = pull(handle, 8);
+        assert_eq!(status, STATUS_BUFFER_TOO_SMALL);
+        let (status, len, buf) = pull(handle, need as usize);
+        assert_eq!(status, STATUS_PANIC);
+        let message: String = crate::wire::deserialize(&buf[..len as usize]).unwrap();
+        assert_eq!(message, "a long message about item 1");
+        // SAFETY: the last use of the handle.
+        unsafe { drop_fn(handle) };
+    }
+
+    #[test]
+    fn a_panic_in_the_drop_of_the_producer_stays_inside() {
+        struct Bad;
+        impl Iterator for Bad {
+            type Item = u64;
+            fn next(&mut self) -> Option<u64> {
+                None
+            }
+        }
+        impl Drop for Bad {
+            fn drop(&mut self) {
+                panic!("in drop");
+            }
+        }
+        // SAFETY: the only use of the handle. A panic across `extern "C"` would
+        // end this process.
+        unsafe { drop_fn(handle(Stream::from_iter(Bad))) };
     }
 }
 

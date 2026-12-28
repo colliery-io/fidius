@@ -51,6 +51,22 @@ struct MethodSpec {
     docs: Vec<String>,
 }
 
+impl MethodSpec {
+    /// The arguments and the result that have no Python type, with their Rust type.
+    fn untyped(&self) -> Vec<String> {
+        let arguments = self.arg_names_with_py_types.iter().zip(&self.arg_types);
+        let mut untyped: Vec<String> = arguments
+            .filter(|((_, python), _)| python.contains("Any"))
+            .map(|((name, _), rust)| format!("`{name}` is `{rust}` in Rust"))
+            .collect();
+        if self.return_py_type.contains("Any") {
+            let rust = &self.return_type_string;
+            untyped.push(format!("the result is `{rust}` in Rust"));
+        }
+        untyped
+    }
+}
+
 /// Generate the contents of a Python stub file for the named trait found in
 /// `interface_src`. If `requested_trait` is `None`, exactly one
 /// `#[plugin_interface]` trait must be present.
@@ -169,7 +185,7 @@ fn method_to_spec(method: &TraitItemFn) -> Result<MethodSpec> {
             FnArg::Receiver(_) => None,
             FnArg::Typed(pat) => {
                 let name = match pat.pat.as_ref() {
-                    syn::Pat::Ident(p) => p.ident.to_string(),
+                    syn::Pat::Ident(p) => argument_name(&p.ident.to_string()),
                     _ => "_arg".to_string(),
                 };
                 let py = if wire_raw {
@@ -225,8 +241,43 @@ fn is_wire_raw_attr(attr: &syn::Attribute) -> bool {
     raw
 }
 
+/// A type as the interface macro writes it for the hash. In a macro the compiler
+/// writes the tokens: with no space before a comma or a semicolon, except after
+/// punctuation, as in `Vec < u8 > , u32`. Outside of one, `proc_macro2` writes
+/// them, always with a space (FIDIUS-T-0255). `tests/stub_hash.rs` compares.
 fn token_string<T: ToTokens>(t: &T) -> String {
-    t.to_token_stream().to_string()
+    let tokens = t.to_token_stream().to_string();
+    let mut text = String::with_capacity(tokens.len());
+    for c in tokens.chars() {
+        if matches!(c, ',' | ';') && text.ends_with(' ') {
+            let before = text.trim_end().chars().next_back();
+            let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | ')' | ']' | '}');
+            if before.is_some_and(word) {
+                text.truncate(text.trim_end().len());
+            }
+        }
+        text.push(c);
+    }
+    text
+}
+
+/// The words that Python does not take as the name of an argument.
+const PYTHON_KEYWORDS: &[&str] = &[
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
+    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
+    "with", "yield",
+];
+
+/// The name of an argument in Python. The host gives arguments by their place, so
+/// another name is safe.
+fn argument_name(name: &str) -> String {
+    let name = name.trim_start_matches("r#");
+    if PYTHON_KEYWORDS.contains(&name) {
+        format!("{name}_")
+    } else {
+        name.to_string()
+    }
 }
 
 fn extract_doc_line(attr: &syn::Attribute) -> Option<String> {
@@ -246,13 +297,13 @@ fn extract_doc_line(attr: &syn::Attribute) -> Option<String> {
 }
 
 /// Map a Rust type to its Python type-hint counterpart. Unknown types fall
-/// back to `Any` with a TODO comment surfaced in the rendered stub.
+/// back to `Any`: see [`MethodSpec::untyped`].
 fn rust_type_to_python(ty: &Type) -> String {
     match ty {
         Type::Path(tp) => {
             let segs = &tp.path.segments;
             if segs.is_empty() {
-                return "Any  # TODO: empty type path".to_string();
+                return "Any".to_string();
             }
             let last = segs.last().unwrap();
             let name = last.ident.to_string();
@@ -276,6 +327,13 @@ fn rust_type_to_python(ty: &Type) -> String {
                         }
                         return format!("list[{}]", rust_type_to_python(type_args[0]));
                     }
+                    "HashMap" | "BTreeMap" if type_args.len() == 2 => {
+                        return format!(
+                            "dict[{}, {}]",
+                            rust_type_to_python(type_args[0]),
+                            rust_type_to_python(type_args[1])
+                        );
+                    }
                     "Option" if type_args.len() == 1 => {
                         return format!("Optional[{}]", rust_type_to_python(type_args[0]));
                     }
@@ -295,7 +353,7 @@ fn rust_type_to_python(ty: &Type) -> String {
                 "f32" | "f64" => "float".to_string(),
                 "bool" => "bool".to_string(),
                 "String" => "str".to_string(),
-                _ => format!("Any  # TODO: unsupported Rust type `{name}`"),
+                _ => "Any".to_string(),
             }
         }
         Type::Reference(r) => match r.elem.as_ref() {
@@ -309,10 +367,10 @@ fn rust_type_to_python(ty: &Type) -> String {
                 "str".to_string()
             }
             Type::Slice(s) if is_u8(&s.elem) => "bytes".to_string(),
-            _ => format!("Any  # TODO: unsupported reference `{}`", token_string(ty)),
+            _ => "Any".to_string(),
         },
         Type::Tuple(t) if t.elems.is_empty() => "None".to_string(),
-        _ => format!("Any  # TODO: unsupported Rust type `{}`", token_string(ty)),
+        _ => "Any".to_string(),
     }
 }
 
@@ -345,12 +403,7 @@ fn render_python_stub(trait_name: &str, methods: &[MethodSpec]) -> String {
     let sig_refs: Vec<&str> = signatures.iter().map(|s| s.as_str()).collect();
     let hash = fidius_core::hash::interface_hash(&sig_refs);
 
-    let any_unsupported = methods.iter().any(|m| {
-        m.return_py_type.contains("# TODO")
-            || m.arg_names_with_py_types
-                .iter()
-                .any(|(_, t)| t.contains("# TODO"))
-    });
+    let any_unsupported = methods.iter().any(|m| !m.untyped().is_empty());
 
     let mut out = String::new();
     out.push_str("# This file was generated by `fidius python-stub`. DO NOT EDIT BY HAND —\n");
@@ -382,6 +435,10 @@ fn render_python_stub(trait_name: &str, methods: &[MethodSpec]) -> String {
             out.push_str(
                 "# (optional method: delete this function if the plugin does not have it)\n",
             );
+        }
+        // On its own line: a comment in the signature would hide the rest of it.
+        for untyped in m.untyped() {
+            out.push_str(&format!("# TODO: {untyped}\n"));
         }
         out.push_str("@method\n");
         out.push_str(&format!("def {}(", m.name));
@@ -474,8 +531,43 @@ mod tests {
             }
         "#;
         let (_name, methods) = parse_methods(src);
-        assert!(methods[0].arg_names_with_py_types[0].1.contains("TODO"));
-        assert!(methods[0].return_py_type.contains("TODO"));
+        assert_eq!(methods[0].arg_names_with_py_types[0].1, "Any");
+        assert_eq!(methods[0].return_py_type, "Any");
+        assert_eq!(methods[0].untyped().len(), 2);
+    }
+
+    /// A comment in a signature hid the end of it (FIDIUS-T-0255).
+    #[test]
+    fn no_comment_is_in_a_signature() {
+        let (name, methods) = parse_methods(
+            r#"
+                #[plugin_interface(version = 1, buffer = PluginAllocated)]
+                pub trait P: Send + Sync {
+                    fn line(&self, value: Line, more: Vec<Line>) -> Option<Line>;
+                    fn map(&self, value: HashMap<String, u32>) -> BTreeMap<String, Line>;
+                }
+            "#,
+        );
+        let stub = render_python_stub(&name, &methods);
+        for line in stub.lines().filter(|l| l.starts_with("def ")) {
+            assert!(!line.contains('#') && line.ends_with(':'), "{line}");
+        }
+        assert!(stub.contains("def line(value: Any, more: list[Any]) -> Optional[Any]:"));
+        assert!(stub.contains("def map(value: dict[str, int]) -> dict[str, Any]:"));
+        assert!(stub.contains("# TODO: `value` is `Line` in Rust\n"));
+    }
+
+    #[test]
+    fn a_python_keyword_is_not_the_name_of_an_argument() {
+        let (name, methods) = parse_methods(
+            "#[plugin_interface(version = 1, buffer = PluginAllocated)]\n\
+             pub trait P: Send + Sync { fn f(&self, from: u8, r#type: u8, r#in: u8); }",
+        );
+        let stub = render_python_stub(&name, &methods);
+        assert!(
+            stub.contains("def f(from_: int, type: int, in_: int) -> None:"),
+            "{stub}"
+        );
     }
 
     #[test]

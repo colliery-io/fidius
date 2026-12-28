@@ -9,7 +9,7 @@ import sys
     tool=angreal.ToolDescription(
         """
         Runs crates/fidius-bdd/features/*.feature once for each runtime. At the end
-        it lists the known gaps and the failures. Needs the wasm32-wasip2 target and
+        it lists the known gaps and the failures. Needs the wasm32-wasip2 and wasm32-wasip3 targets and
         a Python that pyo3 can use (set PYO3_PYTHON to choose one).
         """,
         risk_level="safe",

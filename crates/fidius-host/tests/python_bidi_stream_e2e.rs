@@ -58,8 +58,19 @@ fn copy_dir(src: &Path, dst: &Path) {
     }
 }
 
-fn stage(tmp: &tempfile::TempDir) -> PathBuf {
-    let plugins_root = tmp.path().to_path_buf();
+fn stage() -> PathBuf {
+    // Once: the tests share one interpreter, and it refuses a module of the same
+    // name from another folder (FIDIUS-T-0254).
+    static STAGED: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let staged = STAGED.get_or_init(|| {
+        let tmp = tempfile::TempDir::new().unwrap();
+        copy_plugin(tmp.path());
+        tmp
+    });
+    staged.path().to_path_buf()
+}
+
+fn copy_plugin(plugins_root: &std::path::Path) {
     let dest = plugins_root.join("py-bidi-stream");
     copy_dir(&repo_root().join("tests/test-plugin-py-bidi-stream"), &dest);
     copy_dir(
@@ -73,13 +84,11 @@ fn stage(tmp: &tempfile::TempDir) -> PathBuf {
         &format!("0x{:016X}", transformer_descriptor().interface_hash),
     );
     std::fs::write(&py, injected).unwrap();
-    plugins_root
 }
 
 #[tokio::test]
 async fn python_bidi_doubles_a_host_produced_stream() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let plugins = stage(&tmp);
+    let plugins = stage();
     let host = PluginHost::builder().search_path(&plugins).build().unwrap();
     let handle = host
         .load_python("py-bidi-stream", transformer_descriptor())
@@ -104,8 +113,7 @@ async fn python_bidi_pulls_lazily_from_an_unbounded_input() {
     // FIDIUS-T-0174: the Python input bridge is lazy too — each item is converted only as
     // the generator pulls it. So an UNBOUNDED input (0, 1, 2, …) flows with bounded memory
     // (eager-collecting into a JSON array would hang/OOM). Take 3 outputs, then drop.
-    let tmp = tempfile::TempDir::new().unwrap();
-    let plugins = stage(&tmp);
+    let plugins = stage();
     let host = PluginHost::builder().search_path(&plugins).build().unwrap();
     let handle = host
         .load_python("py-bidi-stream", transformer_descriptor())
