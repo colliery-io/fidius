@@ -1,0 +1,24 @@
+[package]
+name = "evolving"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# One feature for each plugin: a component has one interface.
+[features]
+host = []
+before = []
+partial = []
+second = []
+incomplete = []
+record = []
+
+[dependencies]
+fidius = { path = "../../../crates/fidius" }
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wit-bindgen = "0.44"

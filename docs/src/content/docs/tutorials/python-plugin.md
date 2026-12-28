@@ -67,7 +67,8 @@ The stub gives you:
 - `__interface_hash__ = 0x...` — the constant the host uses at load time
   to verify your plugin matches the interface it claims to implement.
 - One `@method`-decorated stub function per trait method, with type hints
-  from a Rust → Python primitive mapping table.
+  from a Rust → Python primitive mapping table. For your own types the hint is `Any`,
+  and a comment above the function names the Rust type.
 
 Open the file and replace each `raise NotImplementedError` with your
 implementation. Don't change the `__interface_hash__` constant or the
@@ -201,6 +202,17 @@ All Python plugins loaded into one host process share the embedded Python
 interpreter's `sys.modules`. If two plugins vendor conflicting versions of
 the same library (e.g. `numpy==1.24` vs `numpy==1.26`), **the first one to
 load wins for both**. Subsequent plugins silently see the wrong version.
+
+The entry module of each package must have its own name. When a second package has
+an entry module with the same name, the host refuses it with an error that names
+both: it would run the code of the first one. This is also so for two versions of
+one package. To load a new version, start the process again.
+
+The host checks the entry module only. A helper module is shared in the same way:
+when two packages each have a `helpers.py`, both use the first one, with no error.
+Put the helpers of a package in a folder with the name of the package. And do not
+replace the files of a package while a process uses it: the process keeps the old
+code.
 
 Treat this as a deployment constraint: coordinate dependency versions
 across the Python plugins a host loads, the same way you would for any

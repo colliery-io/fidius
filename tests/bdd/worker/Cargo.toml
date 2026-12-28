@@ -1,0 +1,23 @@
+[package]
+name = "worker"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+host = ["fidius/host"]
+# For `WorkHostBinding::bind_wasm`.
+wasm = ["fidius/wasm"]
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+fidius = { path = "../../../crates/fidius", features = ["async"] }
+tokio = { version = "1", features = ["time"] }
+
+# An async method on WASM is an async export of WASI 0.3.
+[target.'cfg(target_family = "wasm")'.dependencies]
+fidius = { path = "../../../crates/fidius", features = ["wasi-p3"] }
+wasip3 = "=0.9.0"
+wit-bindgen = "0.62"
