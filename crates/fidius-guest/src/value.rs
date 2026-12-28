@@ -525,17 +525,20 @@ impl<'de> de::Deserializer<'de> for Value {
             // string in some formats; accept that too.
             Value::String(s) => visitor.visit_enum(EnumAccess {
                 name: s,
-                value: Value::Unit,
+                value: None,
             }),
             Value::Variant { name, value } => visitor.visit_enum(EnumAccess {
                 name,
-                value: *value,
+                value: Some(*value),
             }),
             // From JSON, as in the reply of a Python plugin (FIDIUS-T-0250): a
             // map with one key, the name of the case.
             Value::Record(mut fields) if fields.len() == 1 => {
                 let (name, value) = fields.remove(0);
-                visitor.visit_enum(EnumAccess { name, value })
+                visitor.visit_enum(EnumAccess {
+                    name,
+                    value: Some(value),
+                })
             }
             other => Err(ValueError(format!(
                 "expected enum variant, found {}",
@@ -764,7 +767,8 @@ impl<'de> de::MapAccess<'de> for SingletonMapAccess {
 
 struct EnumAccess {
     name: String,
-    value: Value,
+    /// `None` for the bare name of a case.
+    value: Option<Value>,
 }
 impl<'de> de::EnumAccess<'de> for EnumAccess {
     type Error = ValueError;
@@ -779,14 +783,22 @@ impl<'de> de::EnumAccess<'de> for EnumAccess {
 }
 
 struct VariantAccess {
-    value: Value,
+    value: Option<Value>,
+}
+impl VariantAccess {
+    /// The value of a case that has one. A bare name has none, not even for a
+    /// case with an `Option`.
+    fn payload(self) -> Result<Value, ValueError> {
+        self.value
+            .ok_or_else(|| ValueError("this enum variant needs a value".into()))
+    }
 }
 impl<'de> de::VariantAccess<'de> for VariantAccess {
     type Error = ValueError;
     fn unit_variant(self) -> Result<(), ValueError> {
         match self.value {
-            Value::Unit => Ok(()),
-            other => Err(ValueError(format!(
+            None | Some(Value::Unit) => Ok(()),
+            Some(other) => Err(ValueError(format!(
                 "expected unit variant, found {}",
                 other.kind()
             ))),
@@ -796,13 +808,17 @@ impl<'de> de::VariantAccess<'de> for VariantAccess {
     where
         T: de::DeserializeSeed<'de>,
     {
-        seed.deserialize(self.value)
+        seed.deserialize(self.payload()?)
     }
-    fn tuple_variant<V>(self, _len: usize, visitor: V) -> Result<V::Value, ValueError>
+    fn tuple_variant<V>(self, len: usize, visitor: V) -> Result<V::Value, ValueError>
     where
         V: de::Visitor<'de>,
     {
-        match self.value {
+        match self.payload()? {
+            Value::List(items) if items.len() != len => Err(ValueError(format!(
+                "expected {len} values in a tuple variant, found {}",
+                items.len()
+            ))),
             Value::List(items) => visitor.visit_seq(SeqAccess {
                 iter: items.into_iter(),
             }),
@@ -820,7 +836,7 @@ impl<'de> de::VariantAccess<'de> for VariantAccess {
     where
         V: de::Visitor<'de>,
     {
-        match self.value {
+        match self.payload()? {
             Value::Record(fields) => visitor.visit_map(RecordAccess {
                 iter: fields.into_iter(),
                 value: None,
@@ -1008,6 +1024,7 @@ mod tests {
             Empty,
             One(u32),
             Two(u32, String),
+            Maybe(Option<u32>),
             Fields { a: Option<u32>, b: Box<Case> },
         }
         #[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
@@ -1028,7 +1045,14 @@ mod tests {
             a: None,
             b: Box::new(Case::Two(1, "x".into())),
         };
-        for case in [Case::Empty, Case::One(3), Case::Two(4, "y".into()), fields] {
+        for case in [
+            Case::Empty,
+            Case::One(3),
+            Case::Two(4, "y".into()),
+            Case::Maybe(None),
+            Case::Maybe(Some(5)),
+            fields,
+        ] {
             assert_eq!(through_json(&case), case);
             let holder = Holder {
                 none: None,
@@ -1040,9 +1064,19 @@ mod tests {
         // A plugin can also give a case with no value as its name.
         let name = serde_json::from_str::<Value>("\"Empty\"").unwrap();
         assert_eq!(from_value::<Case>(name).unwrap(), Case::Empty);
-        // Not a case.
-        let two = serde_json::from_str::<Value>(r#"{"One": 1, "Two": 2}"#).unwrap();
-        assert!(from_value::<Case>(two).is_err());
+        for wrong in [
+            r#"{"One": 1, "Two": 2}"#,
+            r#"{"Other": 1}"#,
+            r#""One""#,
+            r#""Maybe""#,
+            r#"{"Two": [1, "x", 3]}"#,
+            r#"{"Two": [1]}"#,
+            r#"{"Empty": 1}"#,
+            "{}",
+        ] {
+            let value = serde_json::from_str::<Value>(wrong).unwrap();
+            assert!(from_value::<Case>(value).is_err(), "{wrong}");
+        }
     }
 
     #[test]

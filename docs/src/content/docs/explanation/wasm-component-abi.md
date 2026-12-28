@@ -178,8 +178,9 @@ The host maps `result::err(plugin-error)` → `CallError::Plugin(PluginError{..}
 exception path. A wasmtime **trap** (panic/unreachable/OOB) maps to
 `CallError::Backend { runtime: "wasm", message }` (the variant added in
 FIDIUS-T-0095). The message starts with what the plugin wrote to stderr in that
-call, for example its panic message: the last 4 KB, with no control characters.
-This needs no grant.
+call, for example its panic message: the last 4 KB, with no terminal control
+characters. This needs no grant. The text comes from the plugin: do not trust it,
+and remember that it can hold secrets that the plugin has.
 
 ## Interface-hash validation (integrity, not security)
 

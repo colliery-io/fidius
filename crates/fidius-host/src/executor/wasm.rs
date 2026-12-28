@@ -1970,7 +1970,7 @@ impl WasmComponentExecutor {
             let mut out = [Val::U64(0)];
             func.call_async(&mut store, &[], &mut out)
                 .await
-                .map_err(wasm_error)?;
+                .map_err(|e| store.data().stderr.explain(wasm_error(e)))?;
             Ok::<_, CallError>(out)
         })?;
         match &out[0] {

@@ -100,7 +100,7 @@ def greet(name: str) -> str:
 | an enum case with two values, `Pair(1, 2)` | `{"Pair": [1, 2]}` |
 | an enum case with fields, `Rect { width: 4 }` | `{"Rect": {"width": 4}}` |
 
-An option in an option is not kept: `Some(None)` comes back as `None`.
+`None` always means no value: `Some(None)` and `Some(())` come back as `None`.
 
 ## Step 2: Write the manifest
 

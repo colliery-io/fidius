@@ -24,7 +24,7 @@ use std::task::{Context, Poll};
 use bytes::Bytes;
 use tokio::io::AsyncWrite;
 use wasmtime_wasi::cli::{IsTerminal, StdoutStream};
-use wasmtime_wasi::p2::{OutputStream, Pollable, StreamResult};
+use wasmtime_wasi::p2::{OutputStream, Pollable, StreamError, StreamResult};
 
 use crate::error::CallError;
 
@@ -75,11 +75,11 @@ impl Stderr {
             return error;
         };
         let tail = self.tail.lock().unwrap_or_else(PoisonError::into_inner);
-        // The guest is not trusted: no control characters, which can change
-        // what a terminal shows.
+        // The guest is not trusted: nothing that can change how a terminal shows
+        // the text.
         let text: String = String::from_utf8_lossy(&tail)
             .chars()
-            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+            .filter(|c| matches!(c, '\n' | '\t') || !(c.is_control() || is_direction(*c)))
             .collect();
         let message = match text.trim() {
             "" => message,
@@ -87,6 +87,11 @@ impl Stderr {
         };
         CallError::Backend { runtime, message }
     }
+}
+
+/// The characters that change the direction of text.
+fn is_direction(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 impl IsTerminal for Stderr {
@@ -108,6 +113,9 @@ impl StdoutStream for Stderr {
 
 impl OutputStream for Stderr {
     fn write(&mut self, bytes: Bytes) -> StreamResult<()> {
+        if bytes.len() > PERMIT {
+            return Err(StreamError::trap("a write to stderr is over its permit"));
+        }
         self.push(&bytes);
         Ok(())
     }
@@ -181,7 +189,7 @@ mod tests {
     #[test]
     fn it_removes_control_characters() {
         let stderr = Stderr::new(false);
-        stderr.push(b"\x1b[2Jred\r\n\xff");
+        stderr.push(b"\x1b[2Jred\r\n\xe2\x80\xae\xff");
         assert_eq!(
             explain(&stderr),
             "the plugin wrote: [2Jred\n\u{fffd}\na trap"

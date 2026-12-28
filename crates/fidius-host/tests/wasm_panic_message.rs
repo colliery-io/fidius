@@ -141,7 +141,7 @@ fn the_error_has_no_text_of_an_earlier_call() {
     assert!(!error.to_string().contains("earlier text"), "{error}");
 }
 
-/// More than the host keeps, and more than one permit of the stream.
+/// Much more than the host keeps.
 #[test]
 fn a_plugin_can_write_much_text() {
     let tmp = tempfile::TempDir::new().unwrap();
