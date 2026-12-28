@@ -60,11 +60,12 @@ collects all `inventory`-submitted descriptors into a `PluginRegistry` struct
 and caches it via `OnceLock`.
 
 **Stage 5 -- Load and call.** The host application uses `fidius-host` to
-`dlopen` the dylib, `dlsym("fidius_get_registry")`, validate magic bytes, ABI
-version, interface hash, and buffer strategy, then wrap the vtable in a
-`PluginHandle`. The interface crate's generated `{Trait}Client` (available
+`dlopen` the dylib, `dlsym("fidius_get_registry")`, validate magic bytes and ABI
+version, then wrap the vtable in a `PluginHandle`. The host can also set an
+interface hash and a buffer strategy to check here. The interface crate's generated `{Trait}Client` (available
 when the host enables the crate's `host` feature) provides named, typed
-method calls on top of the handle.
+method calls on top of the handle. It first checks that the plugin has this
+interface, with each method in its place.
 
 ## Why Six Crates
 
@@ -159,8 +160,8 @@ The `#[plugin_impl]` macro generates:
 ### At Runtime (Host)
 
 1. **Open** the dylib and look up the registry export symbol.
-2. **Validate** magic bytes, registry version, ABI version, interface hash,
-   and buffer strategy. Reject on any mismatch.
+2. **Validate** magic bytes, registry version and ABI version, and the interface
+   hash and buffer strategy when the host sets them. Reject on any mismatch.
 3. **Copy** descriptor metadata into owned `PluginInfo` structs and wrap the
    vtable in a `PluginHandle`.
 4. **Call** a method: serialize the input, dispatch on buffer strategy

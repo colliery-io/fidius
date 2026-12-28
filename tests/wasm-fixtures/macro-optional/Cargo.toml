@@ -20,6 +20,8 @@ host = []
 # Build the plugin of the interface that has the optional methods. Without it,
 # the plugin is from before they were added.
 optional = []
+# As `optional`, but the plugin leaves out `whisper` (FIDIUS-T-0240).
+partial = ["optional"]
 
 [dependencies]
 fidius-guest = { path = "../../../crates/fidius-guest" }

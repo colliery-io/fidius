@@ -480,6 +480,8 @@ mod tests {
         }
     }
 
+    // The tests of `settle` run on tokio's paused clock: on a busy machine, a
+    // wait of 50 ms can take longer than 200 ms of real time.
     fn ends_in(ms: u64) -> WasiBody {
         EndsAt {
             ready_at: tokio::time::Instant::now() + std::time::Duration::from_millis(ms),
@@ -488,7 +490,7 @@ mod tests {
         .boxed_unsync()
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn settle_makes_a_body_that_ends_soon_replayable() {
         let (_body, capture) =
             TeeBody::wrap_settled(ends_in(10), std::time::Duration::from_millis(50)).await;
@@ -496,7 +498,7 @@ mod tests {
         assert_eq!(capture.replayable(), Some(Bytes::new()));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn settle_gives_up_after_its_limit() {
         let t = tokio::time::Instant::now();
         let (body, capture) =
@@ -508,7 +510,7 @@ mod tests {
         assert!(drain(body).await.is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn settle_does_not_wait_for_a_finished_body() {
         let t = tokio::time::Instant::now();
         let (_body, capture) = TeeBody::wrap_settled(

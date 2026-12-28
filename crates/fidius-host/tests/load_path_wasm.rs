@@ -46,6 +46,7 @@ pub trait ValueHost: Send + Sync {
 
 fn fs_interface() -> PluginInterface {
     PluginInterface::new(
+        &__fidius_ConfiguredFs::ConfiguredFs_LAYOUT,
         &__fidius_ConfiguredFs::ConfiguredFs_PYTHON_DESCRIPTOR,
         &__fidius_ConfiguredFs::ConfiguredFs_WASM_DESCRIPTOR,
     )
@@ -53,6 +54,7 @@ fn fs_interface() -> PluginInterface {
 
 fn hooked_interface() -> PluginInterface {
     PluginInterface::new(
+        &__fidius_Hooked::Hooked_LAYOUT,
         &__fidius_Hooked::Hooked_PYTHON_DESCRIPTOR,
         &__fidius_Hooked::Hooked_WASM_DESCRIPTOR,
     )
@@ -237,6 +239,7 @@ fn a_wrong_hash_fails_with_the_hash_error() {
     use changed::__fidius_ConfiguredFs as c;
     let pkg = stage(fs_component(), &[]);
     let interface = PluginInterface::new(
+        &c::ConfiguredFs_LAYOUT,
         &c::ConfiguredFs_PYTHON_DESCRIPTOR,
         &c::ConfiguredFs_WASM_DESCRIPTOR,
     );
@@ -296,6 +299,7 @@ fn the_egress_option_replaces_the_policy_of_the_host() {
         .build()
         .unwrap();
     let interface = PluginInterface::new(
+        &__fidius_Fetcher::Fetcher_LAYOUT,
         &__fidius_Fetcher::Fetcher_PYTHON_DESCRIPTOR,
         &__fidius_Fetcher::Fetcher_WASM_DESCRIPTOR,
     );

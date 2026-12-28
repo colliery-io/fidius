@@ -53,7 +53,7 @@ fn client() -> CalculatorClient {
 
     let loaded = host.load("BasicCalculator").unwrap();
     let handle = PluginHandle::from_loaded(loaded);
-    CalculatorClient::from_handle(handle)
+    CalculatorClient::from_handle(handle).unwrap()
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn raw_wire_method_round_trips() {
     assert_eq!(loaded.info.interface_name, "BytePipe");
 
     let handle = PluginHandle::from_loaded(loaded);
-    let client = BytePipeClient::from_handle(handle);
+    let client = BytePipeClient::from_handle(handle).unwrap();
 
     // Raw method: the Vec<u8> argument and Vec<u8> return both bypass bincode.
     let payload = b"abcdef".to_vec();
@@ -200,7 +200,7 @@ fn raw_wire_method_handles_large_payload() {
         .unwrap();
     let loaded = host.load("ReverseBytes").unwrap();
     let handle = PluginHandle::from_loaded(loaded);
-    let client = BytePipeClient::from_handle(handle);
+    let client = BytePipeClient::from_handle(handle).unwrap();
 
     let payload: Vec<u8> = (0..(2 * 1024 * 1024u32))
         .map(|i| (i & 0xFF) as u8)
@@ -224,7 +224,7 @@ fn arena_plugin_loads_and_round_trips() {
     assert!(loaded.free_buffer.is_none());
 
     let handle = PluginHandle::from_loaded(loaded);
-    let client = ArenaEchoClient::from_handle(handle);
+    let client = ArenaEchoClient::from_handle(handle).unwrap();
 
     let out = client.echo(&"hello".to_string()).unwrap();
     assert_eq!(out, "arena-echo: hello");
@@ -244,7 +244,7 @@ fn arena_plugin_grows_buffer_on_too_small_retry() {
 
     let loaded = host.load("ArenaEchoer").unwrap();
     let handle = PluginHandle::from_loaded(loaded);
-    let client = ArenaEchoClient::from_handle(handle);
+    let client = ArenaEchoClient::from_handle(handle).unwrap();
 
     // 10 KB of 'a' — wraps to "arena-echo: aaaa..." which exceeds the
     // 4KB default. The host should grow the arena and retry, returning

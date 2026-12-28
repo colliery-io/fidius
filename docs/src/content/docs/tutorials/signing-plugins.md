@@ -167,7 +167,7 @@ fn main() {
         .expect("failed to load BasicCalculator");
 
     let handle = PluginHandle::from_loaded(loaded);
-    let client = CalculatorClient::from_handle(handle);
+    let client = CalculatorClient::from_handle(handle).expect("the plugin has this interface");
 
     let output = client
         .add(&AddInput { a: 3, b: 7 })

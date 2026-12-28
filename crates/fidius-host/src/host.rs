@@ -365,7 +365,8 @@ impl PluginHost {
     /// the library must have exactly one. A Python or WASM package has one
     /// plugin, with the name of the package.
     ///
-    /// The load fails when the plugin does not have the hash of `interface`;
+    /// The load fails when the plugin does not have `interface`, by its hash
+    /// and, for a native plugin, by its name and the places of its methods.
     /// [`PluginHostBuilder::interface_hash`] has no effect here. The other
     /// settings of the host apply.
     ///
@@ -484,6 +485,9 @@ impl PluginHost {
         };
         let plugin = plugins.swap_remove(index);
         self.admit_native(&plugin, Some(interface.hash()))?;
+        // SAFETY: the descriptor is valid while `plugin` keeps its library.
+        let ids = unsafe { (*plugin.descriptor).method_ids() };
+        crate::handle::check_layout(&plugin.info, ids, interface.layout())?;
         // Before the construct: `configure` can call them.
         for functions in &options.host_functions {
             functions.bind_library(&plugin.library)?;

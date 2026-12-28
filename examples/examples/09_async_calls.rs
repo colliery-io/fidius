@@ -115,7 +115,7 @@ fn load_wasm() -> PluginHandle {
 
 /// The same three steps on each backend.
 async fn run(backend: &str, handle: PluginHandle) {
-    let worker = WorkerClient::from_handle(handle);
+    let worker = WorkerClient::from_handle(handle).expect("the plugin has this interface");
 
     // 1. A call that ends inside its time limit.
     let out = timeout(Duration::from_secs(2), worker.work_async(&50))

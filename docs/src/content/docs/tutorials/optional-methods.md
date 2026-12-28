@@ -50,7 +50,8 @@ cp target/debug/libcalculator_plugin.dylib old/
 ## Step 1: Add the optional method to the interface
 
 Open `calculator-interface/src/lib.rs` and add a `multiply` method annotated
-with `#[optional(since = 2)]`. Bump the interface `version` to `2` to signal
+with `#[optional(since = 2)]`. Put it at the end of the trait, so that the
+plugins that exist still work. Bump the interface `version` to `2` to signal
 the addition. Also add the necessary input/output types:
 
 ```rust
@@ -167,7 +168,7 @@ fn main() {
         .expect("failed to load BasicCalculator");
 
     let handle = PluginHandle::from_loaded(loaded);
-    let client = CalculatorClient::from_handle(handle);
+    let client = CalculatorClient::from_handle(handle).expect("the plugin has this interface");
 
     // Required method -- always present.
     let sum = client
@@ -228,11 +229,39 @@ The old plugin loads with no error, because optional methods are not in the
 interface hash. Its capability bit 0 is not set, so the client does not call
 `multiply` and gives `CallError::NotImplemented`.
 
-:::note
-A native plugin that you build against the new interface must implement
-`multiply`: Rust requires each method of a trait. "Optional" is for the plugins
-that are older than the method.
-:::
+## Step 6: Leave the method out of a new plugin
+
+A plugin that you build against the new interface can leave out `multiply` too.
+Replace the plugin in `calculator-plugin/src/lib.rs`:
+
+```rust
+use calculator_interface::{
+    plugin_impl, AddInput, AddOutput, Calculator, __fidius_Calculator,
+};
+
+pub struct BasicCalculator;
+
+#[plugin_impl(Calculator)]
+impl Calculator for BasicCalculator {
+    fn add(&self, input: AddInput) -> AddOutput {
+        AddOutput {
+            result: input.a + input.b,
+        }
+    }
+}
+
+fidius::fidius_plugin_registry!();
+```
+
+Build and run again. The host says that `multiply` is not supported.
+
+`#[plugin_interface]` gives an optional method a default body, so Rust does not
+require it. The host never calls that body, also when you write one yourself in
+the trait: a plugin either has the method or gives `NotImplemented`. A required
+method that is missing is still a build error.
+
+Put no `#[cfg]` on a method of a `#[plugin_impl]` block. Write one block for each
+configuration.
 
 ## Python and WASM plugins
 

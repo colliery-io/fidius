@@ -30,16 +30,19 @@ let host = PluginHost::builder()
 let plugin = host.load("BasicCalculator")?;
 let handle = PluginHandle::from_loaded(plugin);
 
-let client = CalculatorClient::from_handle(handle);
+let client = CalculatorClient::from_handle(handle)?;
 let sum = client.add_direct(&3, &7)?;
 ```
 
 This is `examples/10_load_a_library`. Without the typed client, call a method by
-its index on the handle. The interface crate has a constant for each index:
+its index on the handle. The interface crate has a constant for each index. Check
+the interface first, as the typed client does. Without the check, a call can run
+another method:
 
 ```rust
-use test_plugin_smoke::__fidius_Calculator::METHOD_ADD_DIRECT;
+use test_plugin_smoke::__fidius_Calculator::{Calculator_LAYOUT, METHOD_ADD_DIRECT};
 
+handle.check_interface(&Calculator_LAYOUT)?;
 let sum: i64 = handle.call_method(METHOD_ADD_DIRECT, &(3i64, 7i64))?;
 ```
 
@@ -52,7 +55,7 @@ once, and the typed client works the same:
 let handle = host.load_wasm("my-package", &MyTrait_WASM_DESCRIPTOR)?;
 // or Python, with the feature `python` of `fidius-host`
 // let handle = host.load_python("my-package", &MyTrait_PYTHON_DESCRIPTOR)?;
-let client = MyTraitClient::from_handle(handle);
+let client = MyTraitClient::from_handle(handle)?;
 ```
 
 To refuse plugins with no trusted signature, add `.require_signature(true)` and
@@ -92,7 +95,7 @@ let handle = host.load_path(
     &MyPluginClient::interface(),
     LoadOptions::new().config(&cfg),
 )?;
-let plugin = MyPluginClient::from_handle(handle);
+let plugin = MyPluginClient::from_handle(handle)?;
 ```
 
 The macro implements `TypedClient` for each generated client. So one generic

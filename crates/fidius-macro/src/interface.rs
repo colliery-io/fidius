@@ -23,10 +23,13 @@ use syn::{ItemTrait, TraitItem};
 
 use crate::ir::{BufferStrategyAttr, InterfaceIR};
 
-/// Strip fidius-specific helper attributes (`#[optional]`, `#[method_meta]`,
-/// `#[trait_meta]`) from the trait and its methods so the emitted trait
-/// compiles as a plain Rust trait definition.
-fn strip_optional_attrs(item: &ItemTrait) -> ItemTrait {
+/// The trait as plain Rust: without the fidius-specific helper attributes (`#[optional]`, `#[method_meta]`,
+/// `#[trait_meta]`, `#[wire]`), which the compiler does not know.
+///
+/// An `#[optional]` method with no body gets one that panics, so that a plugin
+/// can leave the method out (FIDIUS-T-0240). A host never calls it: the vtable
+/// slot of the method is empty and its capability bit is not set.
+fn plain_trait(item: &ItemTrait) -> ItemTrait {
     fn is_fidius_helper(attr: &syn::Attribute) -> bool {
         attr.path().is_ident("optional")
             || attr.path().is_ident("method_meta")
@@ -38,7 +41,19 @@ fn strip_optional_attrs(item: &ItemTrait) -> ItemTrait {
     cleaned.attrs.retain(|attr| !is_fidius_helper(attr));
     for trait_item in &mut cleaned.items {
         if let TraitItem::Fn(method) = trait_item {
+            let optional = method.attrs.iter().any(|a| a.path().is_ident("optional"));
             method.attrs.retain(|attr| !is_fidius_helper(attr));
+            if optional && method.default.is_none() {
+                let message = format!(
+                    "the plugin does not implement the optional method `{}`",
+                    method.sig.ident
+                );
+                method
+                    .attrs
+                    .push(syn::parse_quote!(#[allow(unused_variables)]));
+                method.default = Some(syn::parse_quote!({ ::core::unimplemented!(#message) }));
+                method.semi_token = None;
+            }
         }
     }
     cleaned
@@ -52,7 +67,7 @@ pub fn generate_interface(ir: &InterfaceIR) -> syn::Result<TokenStream> {
         BufferStrategyAttr::PluginAllocated | BufferStrategyAttr::Arena => {}
     }
 
-    let cleaned_trait = strip_optional_attrs(&ir.original_trait);
+    let cleaned_trait = plain_trait(&ir.original_trait);
     let vtable = generate_vtable(ir);
     let constants = generate_constants(ir);
     let descriptor_builder = generate_descriptor_builder(ir);
@@ -252,28 +267,27 @@ fn generate_vtable(ir: &InterfaceIR) -> TokenStream {
         })
         .collect();
 
-    // Constructor function that takes bare fn pointers and wraps optional ones in Some()
-    let constructor_name = format_ident!("new_{}_vtable", ir.trait_name.to_string().to_lowercase());
-
-    let params: Vec<TokenStream> = ir
-        .methods
-        .iter()
-        .map(|m| {
-            let name = &m.name;
-            let ft = method_fn_type(m);
-            quote! { #name: #ft }
-        })
-        .collect();
-
-    let field_assigns: Vec<TokenStream> = ir
+    // The builder that `#[plugin_impl]` fills the vtable with: one setter for
+    // each method, by name. All slots of a vtable have the same type, so a call
+    // with the functions in order would hide a wrong order (FIDIUS-T-0240).
+    let builder_name = format_ident!("{}_VTableBuilder", ir.trait_name);
+    let names: Vec<_> = ir.methods.iter().map(|m| &m.name).collect();
+    let types: Vec<_> = ir.methods.iter().map(method_fn_type).collect();
+    let setters: Vec<_> = names.iter().map(|n| format_ident!("with_{}", n)).collect();
+    let finish: Vec<TokenStream> = ir
         .methods
         .iter()
         .map(|m| {
             let name = &m.name;
             if m.optional_since.is_some() {
-                quote! { #name: Some(#name) }
-            } else {
-                quote! { #name }
+                return quote! { #name: self.#name };
+            }
+            let message = format!("the plugin does not implement the method `{name}`");
+            quote! {
+                #name: match self.#name {
+                    Some(f) => f,
+                    None => panic!(#message),
+                }
             }
         })
         .collect();
@@ -284,10 +298,29 @@ fn generate_vtable(ir: &InterfaceIR) -> TokenStream {
             #(#fields,)*
         }
 
-        #[allow(clippy::too_many_arguments)]
-        pub const fn #constructor_name(#(#params),*) -> #vtable_name {
-            #vtable_name {
-                #(#field_assigns,)*
+        /// Fills the vtable by method name, for `#[plugin_impl]`.
+        #[allow(non_camel_case_types)]
+        pub struct #builder_name {
+            #(#names: Option<#types>,)*
+        }
+
+        impl #builder_name {
+            pub const fn empty() -> Self {
+                Self { #(#names: None,)* }
+            }
+
+            #(
+                pub const fn #setters(mut self, f: #types) -> Self {
+                    self.#names = Some(f);
+                    self
+                }
+            )*
+
+            /// An optional method with no function has an empty slot.
+            pub const fn finish(self) -> #vtable_name {
+                #vtable_name {
+                    #(#finish,)*
+                }
             }
         }
     }
@@ -445,6 +478,7 @@ fn generate_descriptor_builder(ir: &InterfaceIR) -> TokenStream {
     let hash_name = format_ident!("{}_INTERFACE_HASH", trait_name);
     let version_name = format_ident!("{}_INTERFACE_VERSION", trait_name);
     let strategy_name = format_ident!("{}_BUFFER_STRATEGY", trait_name);
+    let ids_name = format_ident!("{}_METHOD_IDS", trait_name);
     let interface_name_str = trait_name.to_string();
     let interface_name_cstr_ident = format_ident!("__FIDIUS_INTERFACE_NAME_{}", trait_name);
 
@@ -514,6 +548,7 @@ fn generate_descriptor_builder(ir: &InterfaceIR) -> TokenStream {
                 async_methods,
                 async_method_count,
                 async_drop,
+                method_ids: #ids_name.as_ptr(),
             }
         }
     }
@@ -535,7 +570,37 @@ fn generate_method_indices(ir: &InterfaceIR) -> TokenStream {
         })
         .collect();
 
-    quote! { #(#indices)* }
+    let count = ir.methods.len() as u32;
+    // Not `METHOD_COUNT`: that is the index of a method with the name `count`.
+    let count_name = format_ident!("{}_METHOD_COUNT", ir.trait_name);
+
+    // What a host checks a plugin against (FIDIUS-T-0243).
+    let crate_path = &ir.attrs.crate_path;
+    let hash_name = format_ident!("{}_INTERFACE_HASH", ir.trait_name);
+    let ids_name = format_ident!("{}_METHOD_IDS", ir.trait_name);
+    let layout_name = format_ident!("{}_LAYOUT", ir.trait_name);
+    let trait_name = ir.trait_name.to_string();
+    let names: Vec<String> = ir.methods.iter().map(|m| m.name.to_string()).collect();
+    let ids: Vec<u64> = ir
+        .methods
+        .iter()
+        .map(|m| fidius_core::hash::fnv1a(m.signature_string.as_bytes()))
+        .collect();
+    let len = ids.len();
+    quote! {
+        /// The identifier of each method, in the order of the vtable.
+        pub static #ids_name: [u64; #len] = [#(#ids),*];
+        /// This interface, for `PluginHandle::check_interface`.
+        pub static #layout_name: #crate_path::descriptor::InterfaceLayout =
+            #crate_path::descriptor::InterfaceLayout {
+                name: #trait_name,
+                hash: #hash_name,
+                methods: &[#((#names, #ids)),*],
+            };
+        #(#indices)*
+        /// The number of methods of the interface, with the optional ones.
+        pub const #count_name: u32 = #count;
+    }
 }
 
 /// Generate a typed `{Trait}Client` struct that wraps a `PluginHandle` and
@@ -555,9 +620,9 @@ fn generate_client(ir: &InterfaceIR) -> TokenStream {
     let client_name = format_ident!("{}Client", trait_name);
     let crate_path = &ir.attrs.crate_path;
     let companion_mod = format_ident!("__fidius_{}", trait_name);
-    let hash_name = format_ident!("{}_INTERFACE_HASH", trait_name);
     let py_descriptor = format_ident!("{}_PYTHON_DESCRIPTOR", trait_name);
     let wasm_descriptor = format_ident!("{}_WASM_DESCRIPTOR", trait_name);
+    let layout_name = format_ident!("{}_LAYOUT", trait_name);
 
     let methods: Vec<TokenStream> = ir
         .methods
@@ -706,8 +771,15 @@ fn generate_client(ir: &InterfaceIR) -> TokenStream {
         #[cfg(feature = "host")]
         impl #client_name {
             /// Create a client from a loaded plugin handle.
-            pub fn from_handle(handle: #crate_path::PluginHandle) -> Self {
-                Self { handle }
+            ///
+            /// It fails when the plugin does not have this interface, or has its
+            /// methods in other places: a call would run another method. See
+            /// `PluginHandle::check_interface`.
+            pub fn from_handle(
+                handle: #crate_path::PluginHandle,
+            ) -> ::std::result::Result<Self, #crate_path::LoadError> {
+                handle.check_interface(&#companion_mod::#layout_name)?;
+                Ok(Self { handle })
             }
 
             /// Construct a client that calls a plugin linked into the current
@@ -719,20 +791,11 @@ fn generate_client(ir: &InterfaceIR) -> TokenStream {
             /// (e.g., `BasicCalculator`).
             ///
             /// Returns `LoadError::PluginNotFound` if no descriptor with that
-            /// name is in the inventory, or `LoadError::InterfaceHashMismatch`
-            /// if the plugin was built against a different version of the
-            /// interface.
+            /// name is in the inventory, or the errors of [`Self::from_handle`].
             pub fn in_process(plugin_name: &str) -> ::std::result::Result<Self, #crate_path::LoadError> {
                 let desc = #crate_path::PluginHandle::find_in_process_descriptor(plugin_name)?;
-                let expected_hash = #companion_mod::#hash_name;
-                if desc.interface_hash != expected_hash {
-                    return Err(#crate_path::LoadError::InterfaceHashMismatch {
-                        got: desc.interface_hash,
-                        expected: expected_hash,
-                    });
-                }
                 let handle = #crate_path::PluginHandle::from_descriptor(desc)?;
-                Ok(Self::from_handle(handle))
+                Self::from_handle(handle)
             }
 
             /// Access the underlying handle for raw method calls or metadata.
@@ -747,13 +810,17 @@ fn generate_client(ir: &InterfaceIR) -> TokenStream {
         impl #crate_path::TypedClient for #client_name {
             fn interface() -> #crate_path::PluginInterface {
                 #crate_path::PluginInterface::new(
+                    &#companion_mod::#layout_name,
                     &#companion_mod::#py_descriptor,
                     &#companion_mod::#wasm_descriptor,
                 )
             }
 
-            fn from_handle(handle: #crate_path::PluginHandle) -> Self {
-                Self { handle }
+            fn from_handle(
+                handle: #crate_path::PluginHandle,
+            ) -> ::std::result::Result<Self, #crate_path::LoadError> {
+                // The method of the type, which checks the plugin.
+                #client_name::from_handle(handle)
             }
         }
     }

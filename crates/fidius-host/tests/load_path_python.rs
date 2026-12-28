@@ -31,6 +31,7 @@ use test_plugin_smoke::__fidius_BytePipe as pipe;
 
 fn interface() -> PluginInterface {
     PluginInterface::new(
+        &pipe::BytePipe_LAYOUT,
         &pipe::BytePipe_PYTHON_DESCRIPTOR,
         &pipe::BytePipe_WASM_DESCRIPTOR,
     )
@@ -148,6 +149,7 @@ fn a_wrong_interface_fails_with_the_hash_error() {
     let tmp = tempfile::TempDir::new().unwrap();
     let dir = stage(tmp.path(), "a", "lp_hash", "plain");
     let other = PluginInterface::new(
+        &greeter::Greeter_LAYOUT,
         &greeter::Greeter_PYTHON_DESCRIPTOR,
         &greeter::Greeter_WASM_DESCRIPTOR,
     );

@@ -18,6 +18,7 @@
 #[cfg(feature = "wasm")]
 use std::sync::Arc;
 
+use fidius_core::descriptor::InterfaceLayout;
 use fidius_core::python_descriptor::PythonInterfaceDescriptor;
 use fidius_core::wasm_descriptor::WasmInterfaceDescriptor;
 use serde::Serialize;
@@ -28,36 +29,48 @@ use crate::host_import::HostFunctions;
 /// The interface that a host expects a plugin to have, for each runtime.
 #[derive(Clone, Copy)]
 pub struct PluginInterface {
+    layout: &'static InterfaceLayout,
     python: &'static PythonInterfaceDescriptor,
     wasm: &'static WasmInterfaceDescriptor,
 }
 
 impl PluginInterface {
-    /// The interface of a trait, from the two descriptors that
-    /// `#[plugin_interface]` generates in the module `__fidius_<Trait>`:
+    /// The interface of a trait, from what `#[plugin_interface]` generates in
+    /// the module `__fidius_<Trait>`: `<Trait>_LAYOUT`,
     /// `<Trait>_PYTHON_DESCRIPTOR` and `<Trait>_WASM_DESCRIPTOR`.
     ///
     /// # Panics
-    /// When the descriptors are not of the same interface.
+    /// When they are not of the same interface.
     pub const fn new(
+        layout: &'static InterfaceLayout,
         python: &'static PythonInterfaceDescriptor,
         wasm: &'static WasmInterfaceDescriptor,
     ) -> Self {
         assert!(
-            python.interface_hash == wasm.interface_hash,
-            "the descriptors are of different interfaces"
+            layout.hash == python.interface_hash && layout.hash == wasm.interface_hash,
+            "the parts are of different interfaces"
         );
-        Self { python, wasm }
+        Self {
+            layout,
+            python,
+            wasm,
+        }
     }
 
     /// The trait name.
     pub fn name(&self) -> &'static str {
-        self.python.interface_name
+        self.layout.name
     }
 
     /// The interface hash. A plugin with a different one does not load.
     pub fn hash(&self) -> u64 {
-        self.python.interface_hash
+        self.layout.hash
+    }
+
+    /// Where the methods of a native plugin are. A plugin that has them in
+    /// other places does not load.
+    pub fn layout(&self) -> &'static InterfaceLayout {
+        self.layout
     }
 
     /// For a Python package.

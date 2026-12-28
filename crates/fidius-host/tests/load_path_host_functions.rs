@@ -30,7 +30,11 @@ use test_plugin_hostcall::{TestHost, TestHostBinding};
 
 fn hooked() -> PluginInterface {
     use test_plugin_hostcall::__fidius_Hooked as api;
-    PluginInterface::new(&api::Hooked_PYTHON_DESCRIPTOR, &api::Hooked_WASM_DESCRIPTOR)
+    PluginInterface::new(
+        &api::Hooked_LAYOUT,
+        &api::Hooked_PYTHON_DESCRIPTOR,
+        &api::Hooked_WASM_DESCRIPTOR,
+    )
 }
 
 struct Values;

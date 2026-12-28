@@ -14,6 +14,7 @@
 
 //! The link from a generated client type to its interface.
 
+use crate::error::LoadError;
 use crate::handle::PluginHandle;
 use crate::load_options::PluginInterface;
 
@@ -23,14 +24,14 @@ use crate::load_options::PluginInterface;
 /// ```ignore
 /// fn load<C: TypedClient>(host: &PluginHost, path: &Path) -> Result<C, LoadError> {
 ///     let handle = host.load_path(path, None, &C::interface(), LoadOptions::new())?;
-///     Ok(C::from_handle(handle))
+///     C::from_handle(handle)
 /// }
 /// ```
 pub trait TypedClient: Sized {
     /// The interface that a plugin must have for this client.
     fn interface() -> PluginInterface;
 
-    /// Wrap a loaded plugin. It does not check the interface of the plugin:
-    /// load it with [`Self::interface`].
-    fn from_handle(handle: PluginHandle) -> Self;
+    /// Wrap a loaded plugin. Fails when it does not have the interface of the
+    /// client, as [`PluginHandle::check_interface`] does.
+    fn from_handle(handle: PluginHandle) -> Result<Self, LoadError>;
 }

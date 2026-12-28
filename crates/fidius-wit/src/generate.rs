@@ -23,6 +23,7 @@
 
 use std::collections::BTreeSet;
 
+use quote::ToTokens;
 use syn::{FnArg, Item, Pat, ReturnType, TraitItem, Type};
 
 use crate::{
@@ -74,6 +75,7 @@ struct Collected {
     structs: Vec<(Vec<String>, syn::ItemStruct)>,
     enums: Vec<(Vec<String>, syn::ItemEnum)>,
     the_trait: Option<syn::ItemTrait>,
+    impls: Vec<syn::ItemImpl>,
 }
 
 /// Recursively gather items, descending into inline `mod m { .. }` and (when
@@ -97,6 +99,9 @@ fn collect(
                     return Err("multiple #[plugin_interface] traits found".into());
                 }
                 acc.the_trait = Some(t.clone());
+            }
+            Item::Impl(i) if has_attr(&i.attrs, "plugin_impl") => {
+                acc.impls.push(i.clone());
             }
             Item::Mod(m) => {
                 let mut child = mod_path.to_vec();
@@ -126,11 +131,106 @@ fn collect(
     Ok(())
 }
 
+/// The optional methods of the interface that the plugin leaves out
+/// (FIDIUS-T-0240). Empty when the source has no implementation of it: then the
+/// WIT has each method.
+fn left_out(the_trait: &syn::ItemTrait, impls: &[syn::ItemImpl]) -> Result<Vec<String>, String> {
+    let left_out_of = |i: &syn::ItemImpl| -> Vec<String> {
+        the_trait
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TraitItem::Fn(f) if has_attr(&f.attrs, "optional") => Some(f.sig.ident.to_string()),
+                _ => None,
+            })
+            .filter(|name| {
+                !i.items
+                    .iter()
+                    .any(|item| matches!(item, syn::ImplItem::Fn(f) if f.sig.ident == name))
+            })
+            .collect()
+    };
+    let mut of_interface = impls.iter().filter(|i| {
+        i.trait_
+            .as_ref()
+            .and_then(|(_, path, _)| path.segments.last())
+            .is_some_and(|s| s.ident == the_trait.ident)
+    });
+    let first = of_interface.next().map(left_out_of).unwrap_or_default();
+    // This reads the source and does not know which `#[cfg]` is true.
+    if of_interface.any(|i| left_out_of(i) != first) {
+        return Err(format!(
+            "the #[plugin_impl] blocks of `{}` do not leave out the same optional methods: \
+             put each of these plugins in its own crate",
+            the_trait.ident
+        ));
+    }
+    Ok(first)
+}
+
+/// Whether `tokens` have the identifier `name`.
+fn mentions(tokens: proc_macro2::TokenStream, name: &str) -> bool {
+    tokens.into_iter().any(|t| match t {
+        proc_macro2::TokenTree::Ident(i) => i == name,
+        proc_macro2::TokenTree::Group(g) => mentions(g.stream(), name),
+        _ => false,
+    })
+}
+
+/// Drop the user types that no method of the component uses, also through
+/// another type: `wit-bindgen` makes no type for them, so a conversion would
+/// not compile.
+fn drop_unused_types(acc: &mut Collected, methods: &[&syn::TraitItemFn]) {
+    let mut used: Vec<proc_macro2::TokenStream> = Vec::new();
+    for f in methods {
+        for arg in &f.sig.inputs {
+            // A `Stream<T>` argument is not in the WIT.
+            if let FnArg::Typed(pt) = arg {
+                if crate::stream_item_type(&pt.ty).is_none() {
+                    used.push(pt.ty.to_token_stream());
+                }
+            }
+        }
+        used.push(f.sig.output.to_token_stream());
+    }
+    let mut types: Vec<(String, proc_macro2::TokenStream)> = Vec::new();
+    for (_, s) in &acc.structs {
+        types.push((s.ident.to_string(), s.fields.to_token_stream()));
+    }
+    for (_, e) in &acc.enums {
+        types.push((e.ident.to_string(), e.variants.to_token_stream()));
+    }
+    let mut keep: BTreeSet<String> = BTreeSet::new();
+    while let Some(tokens) = used.pop() {
+        for (name, fields) in &types {
+            if !keep.contains(name) && mentions(tokens.clone(), name) {
+                keep.insert(name.clone());
+                used.push(fields.clone());
+            }
+        }
+    }
+    acc.structs
+        .retain(|(_, s)| keep.contains(&s.ident.to_string()));
+    acc.enums
+        .retain(|(_, e)| keep.contains(&e.ident.to_string()));
+}
+
 /// Build the `.wit` + conversions from the collected items.
-fn assemble(acc: Collected) -> Result<Generated, String> {
+fn assemble(mut acc: Collected) -> Result<Generated, String> {
     let the_trait = acc
         .the_trait
+        .take()
         .ok_or("no #[plugin_interface] trait found in source")?;
+    let left_out = left_out(&the_trait, &acc.impls)?;
+    let trait_methods: Vec<&syn::TraitItemFn> = the_trait
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TraitItem::Fn(f) if !left_out.contains(&f.sig.ident.to_string()) => Some(f),
+            _ => None,
+        })
+        .collect();
+    drop_unused_types(&mut acc, &trait_methods);
     let interface_name = the_trait.ident.to_string();
     let iface_kebab = to_kebab_case(&interface_name);
 
@@ -154,8 +254,7 @@ fn assemble(acc: Collected) -> Result<Generated, String> {
     type_defs.extend(variant_defs);
 
     let mut methods: Vec<WitMethod> = Vec::new();
-    for item in &the_trait.items {
-        let TraitItem::Fn(f) = item else { continue };
+    for f in trait_methods {
         let mut params = Vec::new();
         for arg in &f.sig.inputs {
             let FnArg::Typed(pt) = arg else { continue }; // skip &self
@@ -688,5 +787,61 @@ mod tests {
         // the keywords are emitted bare.
         wit_parser::UnresolvedPackageGroup::parse("keyword.wit", &g.wit)
             .unwrap_or_else(|e| panic!("generated WIT must parse: {e}\n---\n{}", g.wit));
+    }
+
+    /// A trait with a type that only the optional method uses.
+    const OPTIONAL: &str = r#"
+        #[derive(WitType)]
+        pub struct Used { pub inner: Inner }
+        #[derive(WitType)]
+        pub struct Inner { pub x: i32 }
+        #[derive(WitType)]
+        pub struct Unused { pub x: i32 }
+
+        #[plugin_interface(version = 2, crate = "fidius_guest")]
+        pub trait Api: Send + Sync {
+            fn take(&self, u: Used) -> u32;
+            #[optional(since = 2)]
+            fn give(&self) -> Unused;
+        }
+    "#;
+    const TAKE: &str = "fn take(&self, u: Used) -> u32 { 0 }";
+    const GIVE: &str = "fn give(&self) -> Unused { todo!() }";
+
+    fn with_impls(impls: &[&str]) -> Result<Generated, String> {
+        let impls: String = impls
+            .iter()
+            .map(|body| format!("#[plugin_impl(Api)]\nimpl Api for P {{ {body} }}\n"))
+            .collect();
+        generate(&format!("{OPTIONAL}\n{impls}"))
+    }
+
+    #[test]
+    fn a_left_out_optional_method_is_not_in_the_wit() {
+        let g = with_impls(&[TAKE]).unwrap();
+        assert!(g.wit.contains("take: func"));
+        assert!(!g.wit.contains("give: func"));
+        // Its type goes too. A type inside a used type stays.
+        assert_eq!(g.user_types, ["Used", "Inner"]);
+        assert!(!g.conversions.contains("Unused"));
+        assert!(!g.wit.contains("record unused"));
+    }
+
+    #[test]
+    fn an_implemented_optional_method_is_in_the_wit() {
+        let both = format!("{TAKE} {GIVE}");
+        let g = with_impls(&[&both]).unwrap();
+        assert!(g.wit.contains("give: func"));
+        assert!(g.user_types.contains(&"Unused".to_string()));
+        // No implementation in the source: each method.
+        assert!(with_impls(&[]).unwrap().wit.contains("give: func"));
+    }
+
+    #[test]
+    fn implementations_that_differ_are_an_error() {
+        let both = format!("{TAKE} {GIVE}");
+        let err = with_impls(&[&both, TAKE]).err().unwrap();
+        assert!(err.contains("own crate"), "{err}");
+        assert!(with_impls(&[TAKE, TAKE]).is_ok());
     }
 }

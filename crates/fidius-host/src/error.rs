@@ -37,6 +37,27 @@ pub enum LoadError {
     #[error("interface hash mismatch: got {got:#x}, expected {expected:#x}")]
     InterfaceHashMismatch { got: u64, expected: u64 },
 
+    /// The plugin is of another interface (FIDIUS-T-0243).
+    #[error("plugin '{plugin}' is of the interface '{got}', and the host expects '{expected}'")]
+    InterfaceNameMismatch {
+        plugin: String,
+        got: String,
+        expected: String,
+    },
+
+    /// The plugin has the required methods, but not in the same vtable slots: a
+    /// call would run another method (FIDIUS-T-0243).
+    #[error(
+        "plugin '{plugin}' does not have '{method}' as method {index} of its interface: \
+         the methods moved, or an optional one changed, after it was built. \
+         Build the plugin again"
+    )]
+    MethodMoved {
+        plugin: String,
+        method: String,
+        index: usize,
+    },
+
     #[error("buffer strategy mismatch: plugin uses {got}, host expects {expected}")]
     BufferStrategyMismatch {
         got: fidius_core::descriptor::BufferStrategyKind,

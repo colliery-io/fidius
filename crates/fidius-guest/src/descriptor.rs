@@ -245,6 +245,37 @@ pub struct PluginDescriptor {
     /// once for each started call, after the completion or to cancel. `None`
     /// when the interface has no async method.
     pub async_drop: Option<unsafe extern "C" fn(*mut c_void)>,
+    /// `method_count` identifiers, one for each vtable slot (FIDIUS-T-0243). An
+    /// identifier is the FNV-1a hash of the signature of the method, optional or
+    /// not. Added after 0.6.1: read it with [`method_ids`](Self::method_ids),
+    /// which checks `descriptor_size`.
+    pub method_ids: *const u64,
+}
+
+/// An interface as the host knows it, to check a plugin against
+/// (FIDIUS-T-0243). `#[plugin_interface]` generates one, `<Trait>_LAYOUT`.
+#[derive(Debug, Clone, Copy)]
+pub struct InterfaceLayout {
+    /// The name of the trait.
+    pub name: &'static str,
+    /// The hash of the required methods. It has no order and no optional method.
+    pub hash: u64,
+    /// The name and the identifier of each method, in the order of the vtable.
+    pub methods: &'static [(&'static str, u64)],
+}
+
+impl InterfaceLayout {
+    /// The first method that a plugin with the slots `plugin` does not have at
+    /// its place. `None`: each call reaches the right method. One side can have
+    /// more methods at the end: optional methods that the other one does not
+    /// know.
+    pub fn first_moved(&self, plugin: &[u64]) -> Option<(usize, &'static str)> {
+        self.methods
+            .iter()
+            .zip(plugin)
+            .position(|((_, expected), got)| expected != got)
+            .map(|index| (index, self.methods[index].0))
+    }
 }
 
 /// The completion callback of a native async call (FIDIUS-A-0012).
@@ -378,6 +409,21 @@ impl PluginDescriptor {
             return None;
         }
         self.async_drop
+    }
+
+    /// The identifier of the method in each vtable slot. `None` for a plugin
+    /// built before the field existed (FIDIUS-A-0002).
+    ///
+    /// # Safety
+    ///
+    /// `self` must be a valid descriptor of a loaded plugin.
+    pub unsafe fn method_ids(&self) -> Option<&[u64]> {
+        let end =
+            std::mem::offset_of!(PluginDescriptor, method_ids) + std::mem::size_of::<*const u64>();
+        if (self.descriptor_size as usize) < end || self.method_ids.is_null() {
+            return None;
+        }
+        Some(unsafe { std::slice::from_raw_parts(self.method_ids, self.method_count as usize) })
     }
 
     /// Check if the given optional method capability bit is set.

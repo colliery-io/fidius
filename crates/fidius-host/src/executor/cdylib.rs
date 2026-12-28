@@ -243,6 +243,13 @@ impl CdylibExecutor {
         })
     }
 
+    /// The identifier of the method in each vtable slot. `None` for a plugin
+    /// from fidius 0.6.1 or earlier.
+    pub(crate) fn method_ids(&self) -> Option<&[u64]> {
+        // SAFETY: the descriptor is valid while this handle keeps its library.
+        unsafe { (*self.descriptor).method_ids() }
+    }
+
     /// Call a plugin method by vtable index.
     ///
     /// Serializes the input, calls the FFI function pointer at the given index,

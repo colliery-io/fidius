@@ -123,6 +123,11 @@ pub use fidius_core::http;
 #[cfg(target_family = "wasm")]
 pub use fidius_core::host_call;
 
+/// The input stream of a WASM plugin method with a `Stream<T>` argument, over the
+/// `fidius:stream-pull` import. Generated code names it. WASM builds only.
+#[cfg(target_family = "wasm")]
+pub use fidius_core::client_stream;
+
 /// Capability-gated outbound TCP (`sockets::tcp::connect`) for sandboxed WASM
 /// connectors (FIDIUS-I-0033) — the raw-wire seam for DB/warehouse drivers. The
 /// host's `EgressPolicy::authorize_tcp` gates each connect by `host:port`.
@@ -131,8 +136,8 @@ pub use fidius_core::sockets;
 
 // Also re-export key types at the crate root for convenience
 pub use fidius_core::descriptor::{
-    BufferStrategyKind, PluginDescriptor, PluginRegistry, ABI_VERSION, FIDIUS_MAGIC,
-    REGISTRY_VERSION,
+    BufferStrategyKind, InterfaceLayout, PluginDescriptor, PluginRegistry, ABI_VERSION,
+    FIDIUS_MAGIC, REGISTRY_VERSION,
 };
 pub use fidius_core::error::PluginError;
 pub use fidius_core::hash::{fnv1a, interface_hash};

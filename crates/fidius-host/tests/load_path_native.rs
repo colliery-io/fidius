@@ -16,6 +16,7 @@
 
 use std::path::PathBuf;
 
+use fidius_core::descriptor::InterfaceLayout;
 use fidius_core::python_descriptor::PythonInterfaceDescriptor;
 use fidius_core::wasm_descriptor::WasmInterfaceDescriptor;
 use fidius_host::{LoadError, LoadOptions, PluginHandle, PluginHost, PluginInterface};
@@ -25,6 +26,7 @@ use serde::Serialize;
 fn calculator() -> PluginInterface {
     use test_plugin_smoke::__fidius_Calculator as api;
     PluginInterface::new(
+        &api::Calculator_LAYOUT,
         &api::Calculator_PYTHON_DESCRIPTOR,
         &api::Calculator_WASM_DESCRIPTOR,
     )
@@ -33,6 +35,7 @@ fn calculator() -> PluginInterface {
 fn greeter() -> PluginInterface {
     use test_plugin_smoke::__fidius_Greeter as api;
     PluginInterface::new(
+        &api::Greeter_LAYOUT,
         &api::Greeter_PYTHON_DESCRIPTOR,
         &api::Greeter_WASM_DESCRIPTOR,
     )
@@ -92,21 +95,26 @@ fn no_name_and_several_plugins_fails_and_lists_them() {
 #[test]
 fn no_name_and_one_plugin_takes_it() {
     let lib = fixture("test-plugin-contract");
-    let hash = fidius_host::loader::load_library(lib.dylib_path())
+    let info = fidius_host::loader::load_library(lib.dylib_path())
         .unwrap()
         .plugins[0]
         .info
-        .interface_hash;
-    // Descriptors with the hash of the plugin: the fixture's crate is not a
-    // dependency of this test.
+        .clone();
+    let (name, hash) = (&*info.interface_name.leak(), info.interface_hash);
+    // Made here: the fixture's crate is not a dependency of this test.
     let interface = PluginInterface::new(
+        Box::leak(Box::new(InterfaceLayout {
+            name,
+            hash,
+            methods: &[],
+        })),
         Box::leak(Box::new(PythonInterfaceDescriptor {
-            interface_name: "Contract",
+            interface_name: name,
             interface_hash: hash,
             methods: &[],
         })),
         Box::leak(Box::new(WasmInterfaceDescriptor {
-            interface_name: "Contract",
+            interface_name: name,
             interface_export: "",
             interface_hash: hash,
             methods: &[],
@@ -121,7 +129,11 @@ fn no_name_and_one_plugin_takes_it() {
 #[test]
 #[should_panic(expected = "different interfaces")]
 fn descriptors_of_two_interfaces_are_refused() {
-    let _ = PluginInterface::new(calculator().python(), greeter().wasm());
+    let _ = PluginInterface::new(
+        calculator().layout(),
+        calculator().python(),
+        greeter().wasm(),
+    );
 }
 
 #[test]
