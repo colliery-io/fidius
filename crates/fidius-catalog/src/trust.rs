@@ -34,7 +34,7 @@ use crate::{CatalogError, Digest, Manifest, Name, PackageId};
 pub(crate) const BUILD_FORMAT: &str = "fidius-build-v1";
 
 /// The signature of the author, in the package folder.
-const PACKAGE_SIGNATURE: &str = "package.sig";
+pub(crate) const PACKAGE_SIGNATURE: &str = "package.sig";
 
 /// Signs with an Ed25519 key. The key can be in a key service: the catalog
 /// sees the signature only.
@@ -134,7 +134,7 @@ impl SignedBuild {
     }
 }
 
-async fn sign(signer: &dyn Signer, message: &[u8]) -> Result<Bytes, CatalogError> {
+pub(crate) async fn sign(signer: &dyn Signer, message: &[u8]) -> Result<Bytes, CatalogError> {
     let signature = signer.sign_message(message).await;
     let signature = signature.map_err(CatalogError::Signing)?;
     Ok(Bytes::copy_from_slice(&signature))

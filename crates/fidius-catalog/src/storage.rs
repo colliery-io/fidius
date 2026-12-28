@@ -40,6 +40,16 @@ pub trait BlobStore: Send + Sync {
     /// changed in the store.
     async fn get(&self, digest: &Digest) -> Result<Bytes, CatalogError>;
 
+    /// If the store has the bytes. It does not check them. A backend that can
+    /// look without reading the bytes does so.
+    async fn contains(&self, digest: &Digest) -> Result<bool, CatalogError> {
+        match self.get(digest).await {
+            Ok(_) | Err(CatalogError::DigestMismatch { .. }) => Ok(true),
+            Err(CatalogError::BlobNotFound(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Delete the bytes. It succeeds when they are not there.
     async fn delete(&self, digest: &Digest) -> Result<(), CatalogError>;
 

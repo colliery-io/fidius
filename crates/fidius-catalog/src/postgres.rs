@@ -773,6 +773,21 @@ impl BlobStore for PostgresBlobStore {
             .await
     }
 
+    async fn contains(&self, digest: &Digest) -> Result<bool, CatalogError> {
+        let digest = *digest;
+        self.0
+            .run("look for bytes", move |connection, schema| {
+                let any: Found = diesel::sql_query(format!(
+                    "SELECT EXISTS (SELECT FROM {schema}.fidius_catalog_blobs
+                                    WHERE digest = $1) AS found"
+                ))
+                .bind::<Text, _>(digest.to_string())
+                .get_result(connection)?;
+                Ok(any.found)
+            })
+            .await
+    }
+
     async fn delete(&self, digest: &Digest) -> Result<(), CatalogError> {
         self.delete_older(digest, Duration::ZERO).await.map(|_| ())
     }

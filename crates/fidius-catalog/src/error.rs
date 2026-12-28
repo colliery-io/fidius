@@ -186,6 +186,15 @@ pub enum CatalogError {
         abi_version: u32,
     },
 
+    /// Only a Rust package has builds.
+    #[error("{id} is a {runtime} package: only a Rust package has builds")]
+    NoBuilds {
+        /// The version.
+        id: Box<PackageId>,
+        /// The runtime.
+        runtime: &'static str,
+    },
+
     /// The active version cannot be removed.
     #[error("{id} is active: activate a different version, or deactivate the package, first")]
     VersionActive {

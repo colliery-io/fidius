@@ -45,12 +45,11 @@ use crate::{
 /// ```
 #[derive(Clone)]
 pub struct Catalog {
-    namespace: Name,
-    index: Arc<dyn CatalogIndex>,
-    blobs: Arc<dyn BlobStore>,
+    pub(crate) namespace: Name,
+    pub(crate) index: Arc<dyn CatalogIndex>,
+    pub(crate) blobs: Arc<dyn BlobStore>,
     cache: Cache,
-    #[allow(dead_code)] // Publish and load (FIDIUS-T-0232, FIDIUS-T-0233) use it.
-    trust: Trust,
+    pub(crate) trust: Trust,
 }
 
 /// Makes a [`Catalog`]. The namespace, the index, the blobs and the cache are
@@ -280,7 +279,7 @@ impl Catalog {
         blocking(move || cache.prune(min_age)).await
     }
 
-    fn id(&self, package: &str, version: &str) -> Result<PackageId, CatalogError> {
+    pub(crate) fn id(&self, package: &str, version: &str) -> Result<PackageId, CatalogError> {
         Ok(PackageId {
             namespace: self.namespace.clone(),
             name: Name::new(package)?,

@@ -65,6 +65,9 @@
   default, or `increasing` whole numbers, with `Catalog::set_versioning`. A
   strict package takes only a version that is higher than each earlier one. A
   removed version stays used: no publish can use it again.
+- `Catalog::publish_folder` and `publish_archive` publish a package, and
+  `add_build` adds a library that a builder compiled to a published version
+  (FIDIUS-T-0232). `Catalog::fetch` gives a builder the verified source.
 - `fidius_core::package::prepare_package`, the step that adds the Python
   dependencies, to call before a sign. Also `is_signed` and `PackChange`.
 
