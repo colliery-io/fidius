@@ -16,6 +16,8 @@
 
 mod calling;
 mod driver;
+mod evolving;
+mod trust;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -37,6 +39,8 @@ static REPORT: Mutex<Option<Report>> = Mutex::new(None);
 pub struct Host {
     pub runtime: Runtime,
     pub calling: calling::State,
+    pub evolving: evolving::State,
+    pub trust: trust::State,
 }
 
 impl Host {
@@ -44,7 +48,19 @@ impl Host {
         Self {
             runtime: *RUNTIME.lock().unwrap(),
             calling: calling::State::default(),
+            evolving: evolving::State::default(),
+            trust: trust::State::default(),
         }
+    }
+}
+
+/// Two features have this step.
+#[cucumber::when("the host loads it")]
+fn the_host_loads_it(host: &mut Host) {
+    if host.trust.is_ready() {
+        trust::the_host_loads_it(host);
+    } else {
+        evolving::the_host_loads_it(host);
     }
 }
 
@@ -90,6 +106,9 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Before the first plugin, and before Python starts.
+    let marks = tempfile::tempdir().expect("a folder for marks");
+    std::env::set_var("FIDIUS_BDD_MARKS", marks.path());
     let wanted = move |scenario: &str| name.as_ref().is_none_or(|name| scenario.contains(name));
 
     for runtime in Runtime::ALL {

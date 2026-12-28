@@ -10,23 +10,37 @@ publish = false
 # The suite needs Python and the wasm32-wasip2 target, so `cargo test --workspace`
 # does not run it. `angreal bdd` does.
 suite = [
+    "host",
+    "dep:fidius",
     "dep:cucumber",
+    "dep:ed25519-dalek",
     "dep:fidius-core",
     "dep:fidius-host",
+    "dep:fidius-test",
+    "dep:marked",
     "dep:order",
+    "dep:serde",
     "dep:serde_json",
     "dep:speaker",
     "dep:tempfile",
     "dep:tokio",
 ]
 
+# The interface macro makes a typed client for a crate with this feature.
+host = []
+
 [dependencies]
 cucumber = { version = "0.23", optional = true }
+ed25519-dalek = { workspace = true, optional = true }
+fidius = { path = "../fidius", features = ["host"], optional = true }
 fidius-core = { path = "../fidius-core", optional = true }
 fidius-host = { path = "../fidius-host", features = ["python", "wasm"], optional = true }
+fidius-test = { path = "../fidius-test", optional = true }
+marked = { path = "../../tests/bdd/marked", features = ["host"], optional = true }
 order = { path = "../../tests/bdd/order", features = ["host"], optional = true }
 serde_json = { workspace = true, optional = true }
 speaker = { path = "../../tests/bdd/speaker", features = ["host"], optional = true }
+serde = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros"], optional = true }
 
