@@ -239,11 +239,21 @@ fn the_host_refuses_it(host: &mut Host) {
     assert!(error.to_string().contains("signature"), "{error}");
 }
 
-/// The error is about the signature, so the host did not get to the code. A WASM
-/// plugin cannot leave a mark: a component runs in a sandbox.
 #[then("no code of the plugin ran")]
-fn no_code_ran(_: &mut Host) {
+fn no_code_ran(host: &mut Host) {
     assert!(!has_mark(&TRUSTED));
+    if host.runtime == Runtime::Wasm {
+        // A component cannot leave a mark, because it runs in a sandbox. So put
+        // something there that is not a component: the host must not find out.
+        let folder = host.trust.plugins.as_ref().unwrap().path();
+        std::fs::write(folder.join("trusted/plugin.wasm"), "no component").unwrap();
+        the_host_loads_it(host);
+        the_host_refuses_it(host);
+        host.trust.strict = false;
+        the_host_loads_it(host);
+        let error = host.trust.error().to_string();
+        assert!(!error.contains("signature"), "{error}");
+    }
 }
 
 #[then("it works")]

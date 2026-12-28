@@ -146,7 +146,6 @@ pub fn load_python_plugin(
     );
 
     Python::attach(|py| {
-        prepend_sys_path(py, package_dir)?;
         let module = import_entry_module(py, &py_meta.entry_module, package_dir)?;
 
         validate_interface_hash(&module, descriptor)?;
@@ -196,7 +195,6 @@ pub fn load_python_plugin_configured(
             })?;
 
     Python::attach(|py| {
-        prepend_sys_path(py, package_dir)?;
         let module = import_entry_module(py, &py_meta.entry_module, package_dir)?;
         validate_interface_hash(&module, descriptor)?;
 
@@ -224,14 +222,36 @@ pub fn load_python_plugin_configured(
     })
 }
 
-/// Import the entry module, and make sure that it is the one of this package.
-/// `sys.modules` gives a module that is loaded already by its name alone.
+/// Import the entry module of the package. When that fails, the package leaves
+/// `sys.path` again: a plugin that is loaded must not find a module there.
 fn import_entry_module<'py>(
     py: Python<'py>,
     name: &str,
     package_dir: &Path,
 ) -> Result<Bound<'py, PyModule>, PythonLoadError> {
-    let module = py.import(name).map_err(|e| import_failure(name, e))?;
+    let added = prepend_sys_path(py, package_dir)?;
+    let module = import_from(py, name, package_dir);
+    if module.is_err() {
+        if let Ok(path) = py.import("sys").and_then(|sys| sys.getattr("path")) {
+            for entry in added {
+                let _ = path.call_method1("remove", (entry,));
+            }
+        }
+    }
+    module
+}
+
+/// Import a module, and make sure that it is the one of this package.
+/// `sys.modules` gives a module that is loaded already by its name alone.
+fn import_from<'py>(
+    py: Python<'py>,
+    name: &str,
+    package_dir: &Path,
+) -> Result<Bound<'py, PyModule>, PythonLoadError> {
+    let module = py.import(name).map_err(|e| PythonLoadError::ImportFailed {
+        module: name.to_string(),
+        message: e.to_string(),
+    })?;
 
     // A folder with no `__init__.py` has no file, and a built-in module has
     // neither of the two.
@@ -242,10 +262,14 @@ fn import_entry_module<'py>(
         let paths = module.getattr("__path__").ok()?;
         paths.try_iter().ok()?.next()?.ok()?.extract().ok()
     });
-    // The two can name the same folder through a link.
+    // The two can name the same folder through a link, and a file of the package
+    // can be a link to another place.
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let of_this_package = |loaded: &Path| {
+        loaded.starts_with(package_dir) || real(loaded).starts_with(real(package_dir))
+    };
     match loaded {
-        Some(loaded) if real(&loaded).starts_with(real(package_dir)) => Ok(module),
+        Some(loaded) if of_this_package(&loaded) => Ok(module),
         loaded => Err(PythonLoadError::ModuleFromElsewhere {
             module: name.to_string(),
             package: package_dir.display().to_string(),
@@ -256,8 +280,9 @@ fn import_entry_module<'py>(
 
 /// Prepend `<dir>/vendor` and `<dir>` to `sys.path` if not already present.
 /// Both are pushed at index 0 so they shadow anything else with the same
-/// module name — important for the vendored-deps story.
-fn prepend_sys_path(py: Python<'_>, dir: &Path) -> Result<(), PythonLoadError> {
+/// module name — important for the vendored-deps story. Gives the entries that it
+/// added.
+fn prepend_sys_path(py: Python<'_>, dir: &Path) -> Result<Vec<String>, PythonLoadError> {
     let sys = py.import("sys").map_err(|e| import_failure("sys", e))?;
     let path_attr = sys
         .getattr("path")
@@ -270,6 +295,7 @@ fn prepend_sys_path(py: Python<'_>, dir: &Path) -> Result<(), PythonLoadError> {
         })?
         .clone();
 
+    let mut added = Vec::new();
     let candidates: Vec<PathBuf> = vec![dir.join("vendor"), dir.to_path_buf()];
 
     for candidate in candidates.into_iter().rev() {
@@ -283,9 +309,10 @@ fn prepend_sys_path(py: Python<'_>, dir: &Path) -> Result<(), PythonLoadError> {
             debug!(path = %s, "prepending to sys.path");
             path.insert(0, &s)
                 .map_err(|e| import_failure("sys.path.insert", e))?;
+            added.push(s);
         }
     }
-    Ok(())
+    Ok(added)
 }
 
 fn validate_interface_hash(

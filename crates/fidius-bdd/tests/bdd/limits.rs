@@ -280,7 +280,14 @@ fn the_policy_decides(host: &mut Host) {
 
 #[given("a grant for the network with no policy")]
 fn a_grant_for_the_network(host: &mut Host) {
+    // The grant gives something: with it, the plugin can look up a name.
+    let localhost = "localhost".to_string();
+    assert_denied(&host.limits.client().resolve(&localhost).unwrap());
     host.limits.given(&["network".into()]);
+    assert_eq!(
+        host.limits.client().resolve(&localhost).unwrap(),
+        "resolved"
+    );
 }
 
 #[when("the plugin connects to localhost, a private address, or cloud metadata")]

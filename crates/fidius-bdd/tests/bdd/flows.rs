@@ -364,10 +364,10 @@ fn an_async_plugin(host: &mut Host) {
 async fn drop_the_call(host: &mut Host) {
     let state = &mut host.flows;
     let work = state.worker().call_method_async::<_, u64>(METHOD_WORK, &());
-    let dropped = tokio::time::timeout(Duration::from_millis(500), work).await;
+    let dropped = tokio::time::timeout(Duration::from_secs(1), work).await;
     assert!(dropped.is_err(), "the call ended: {dropped:?}");
-    // One tick can be on its way.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // A tick can be on its way.
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let soon = state.ticks.load(Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(500)).await;
     let later = state.ticks.load(Ordering::SeqCst);

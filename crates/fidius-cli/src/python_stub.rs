@@ -185,7 +185,7 @@ fn method_to_spec(method: &TraitItemFn) -> Result<MethodSpec> {
             FnArg::Receiver(_) => None,
             FnArg::Typed(pat) => {
                 let name = match pat.pat.as_ref() {
-                    syn::Pat::Ident(p) => p.ident.to_string(),
+                    syn::Pat::Ident(p) => argument_name(&p.ident.to_string()),
                     _ => "_arg".to_string(),
                 };
                 let py = if wire_raw {
@@ -242,11 +242,42 @@ fn is_wire_raw_attr(attr: &syn::Attribute) -> bool {
 }
 
 /// A type as the interface macro writes it for the hash. In a macro the compiler
-/// writes the tokens, with no space before a comma or a semicolon. Outside of
-/// one, `proc_macro2` writes them, with a space (FIDIUS-T-0255).
+/// writes the tokens: with no space before a comma or a semicolon, except after
+/// punctuation, as in `Vec < u8 > , u32`. Outside of one, `proc_macro2` writes
+/// them, always with a space (FIDIUS-T-0255). `tests/stub_hash.rs` compares.
 fn token_string<T: ToTokens>(t: &T) -> String {
     let tokens = t.to_token_stream().to_string();
-    tokens.replace(" ,", ",").replace(" ;", ";")
+    let mut text = String::with_capacity(tokens.len());
+    for c in tokens.chars() {
+        if matches!(c, ',' | ';') && text.ends_with(' ') {
+            let before = text.trim_end().chars().next_back();
+            let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | ')' | ']' | '}');
+            if before.is_some_and(word) {
+                text.truncate(text.trim_end().len());
+            }
+        }
+        text.push(c);
+    }
+    text
+}
+
+/// The words that Python does not take as the name of an argument.
+const PYTHON_KEYWORDS: &[&str] = &[
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
+    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
+    "with", "yield",
+];
+
+/// The name of an argument in Python. The host gives arguments by their place, so
+/// another name is safe.
+fn argument_name(name: &str) -> String {
+    let name = name.trim_start_matches("r#");
+    if PYTHON_KEYWORDS.contains(&name) {
+        format!("{name}_")
+    } else {
+        name.to_string()
+    }
 }
 
 fn extract_doc_line(attr: &syn::Attribute) -> Option<String> {
@@ -505,40 +536,6 @@ mod tests {
         assert_eq!(methods[0].untyped().len(), 2);
     }
 
-    /// The hashes are from the interface macro (FIDIUS-T-0255). Each type has a
-    /// comma or a semicolon.
-    #[test]
-    fn the_hash_is_the_one_of_the_macro_for_types_with_several_parts() {
-        for (method, hash) in [
-            (
-                "fn f(&self, value: HashMap<String, u32>) -> String;",
-                "0x9754e70eeed208c8",
-            ),
-            (
-                "fn f(&self) -> Result<String, PluginError>;",
-                "0xdfa2e114f8571195",
-            ),
-            (
-                "fn f(&self, value: (u32, String)) -> (u32, String);",
-                "0xf4885acbcb14a89c",
-            ),
-            (
-                "fn f(&self, value: [u8; 4]) -> String;",
-                "0x450670108f74fcb5",
-            ),
-        ] {
-            let (name, methods) = parse_methods(&format!(
-                "#[plugin_interface(version = 1, buffer = PluginAllocated)]\n\
-                 pub trait T: Send + Sync {{ {method} }}"
-            ));
-            let stub = render_python_stub(&name, &methods);
-            assert!(
-                stub.contains(&format!("__interface_hash__ = {hash}\n")),
-                "{method}"
-            );
-        }
-    }
-
     /// A comment in a signature hid the end of it (FIDIUS-T-0255).
     #[test]
     fn no_comment_is_in_a_signature() {
@@ -558,6 +555,19 @@ mod tests {
         assert!(stub.contains("def line(value: Any, more: list[Any]) -> Optional[Any]:"));
         assert!(stub.contains("def map(value: dict[str, int]) -> dict[str, Any]:"));
         assert!(stub.contains("# TODO: `value` is `Line` in Rust\n"));
+    }
+
+    #[test]
+    fn a_python_keyword_is_not_the_name_of_an_argument() {
+        let (name, methods) = parse_methods(
+            "#[plugin_interface(version = 1, buffer = PluginAllocated)]\n\
+             pub trait P: Send + Sync { fn f(&self, from: u8, r#type: u8, r#in: u8); }",
+        );
+        let stub = render_python_stub(&name, &methods);
+        assert!(
+            stub.contains("def f(from_: int, type: int, in_: int) -> None:"),
+            "{stub}"
+        );
     }
 
     #[test]

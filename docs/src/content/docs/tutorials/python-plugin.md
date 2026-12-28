@@ -208,6 +208,12 @@ an entry module with the same name, the host refuses it with an error that names
 both: it would run the code of the first one. This is also so for two versions of
 one package. To load a new version, start the process again.
 
+The host checks the entry module only. A helper module is shared in the same way:
+when two packages each have a `helpers.py`, both use the first one, with no error.
+Put the helpers of a package in a folder with the name of the package. And do not
+replace the files of a package while a process uses it: the process keeps the old
+code.
+
 Treat this as a deployment constraint: coordinate dependency versions
 across the Python plugins a host loads, the same way you would for any
 Python application embedding multiple subpackages. A future fidius

@@ -304,8 +304,31 @@ fn a_module_from_another_package_is_refused() {
     );
     let text = error.to_string();
     assert!(text.contains(second.to_str().unwrap()), "{text}");
+    // The refused package is not on the path of the first one.
+    pyo3::Python::attach(|py| {
+        use pyo3::types::PyAnyMethods;
+        let path = py.import("sys").unwrap().getattr("path").unwrap();
+        assert!(path.contains(first.to_str().unwrap()).unwrap());
+        assert!(!path.contains(second.to_str().unwrap()).unwrap());
+    });
     // The same folder is the same module.
     load_python_plugin(&first, desc).unwrap();
+}
+
+/// During development, a file of the package can be a link to the source.
+#[cfg(unix)]
+#[test]
+fn a_module_that_is_a_link_loads() {
+    let (desc, module) = fresh_descriptor(&GREETER_METHODS);
+    let (tmp, source) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dir = make_plugin(&tmp, &module, HASH, GREETER_METHODS_SRC);
+    let (file, moved) = (
+        dir.join(format!("{module}.py")),
+        source.path().join("source.py"),
+    );
+    std::fs::rename(&file, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &file).unwrap();
+    load_python_plugin(&dir, desc).unwrap();
 }
 
 /// Python has this module already.

@@ -27,6 +27,8 @@ pub trait Explorer: Send + Sync {
     fn environment(&self) -> Vec<String>;
     /// `connected`, or `denied: ...`.
     fn connect(&self, address: String) -> String;
+    /// `resolved`, or `denied: ...`.
+    fn resolve(&self, name: String) -> String;
     /// The body of the answer, or `denied: ...`.
     fn fetch(&self, url: String) -> String;
     /// Never ends.
@@ -63,6 +65,10 @@ mod plugin {
         }
         fn connect(&self, address: String) -> String {
             say(std::net::TcpStream::connect(address).map(|_| "connected"))
+        }
+        fn resolve(&self, name: String) -> String {
+            use std::net::ToSocketAddrs;
+            say((name, 80).to_socket_addrs().map(|_| "resolved"))
         }
         fn fetch(&self, url: String) -> String {
             #[cfg(feature = "http")]

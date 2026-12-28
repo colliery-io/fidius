@@ -43,6 +43,8 @@ pub struct Work {
 #[derive(Default)]
 pub struct State {
     work: Option<Work>,
+    /// What the error of the pack or the unpack must say.
+    advice: &'static str,
     /// What the package had before the pack.
     before: BTreeMap<PathBuf, Vec<u8>>,
     pack: Option<Output>,
@@ -248,6 +250,11 @@ fn a_signed_package_that(host: &mut Host, change: String) {
     let work = Work::new(runtime);
     work.sign();
     host.packages.before = work.files();
+    host.packages.advice = match change.as_str() {
+        "does not have its Python dependencies yet" => "sign the package and pack again.",
+        "is packed with precompile" => "pack again without --precompile",
+        _ => "choose an output outside",
+    };
     host.packages.pack = Some(match change.as_str() {
         "is packed with precompile" => work.pack(&["--precompile"]),
         "is packed into its own folder" => {
@@ -269,11 +276,8 @@ fn the_pack_fails(host: &mut Host) {
     let pack = host.packages.pack.as_ref().expect("the author packed it");
     let error = String::from_utf8_lossy(&pack.stderr);
     assert!(!pack.status.success(), "the pack did not fail");
-    let advice = [
-        "Delete package.sig and pack once",
-        "choose an output outside",
-    ];
-    assert!(advice.iter().any(|a| error.contains(a)), "{error}");
+    let advice = host.packages.advice.trim_end_matches('.');
+    assert!(!advice.is_empty() && error.contains(advice), "{error}");
 }
 
 #[then("the package did not change")]
@@ -312,6 +316,7 @@ fn hostile_archive(attack: &str, outside: &Path) -> Vec<u8> {
         "has an absolute path" => add(outside.join("escaped").to_str().unwrap(), file, b"x"),
         "has a link" => add("evil-1.0.0/link", tar::EntryType::Symlink, b""),
         "grows to more than the size limit" => add("evil-1.0.0/big", file, &vec![0; 20_000_000]),
+        "is good" => add("evil-1.0.0/plugin.wasm", file, b"x"),
         other => panic!("no such attack: {other:?}"),
     }
     tar.into_inner().unwrap().finish().unwrap()
@@ -324,12 +329,24 @@ fn a_host_unpacks_a_hostile_archive(host: &mut Host, attack: String) {
         .prefix("bdd")
         .tempdir_in(if cfg!(unix) { "/tmp" } else { "." })
         .unwrap();
+    // The archive of this test is good without the attack.
+    let good = tmp.path().join("good.fid");
+    std::fs::write(&good, hostile_archive("is good", tmp.path())).unwrap();
+    unpack_fid(&good, tempfile::tempdir().unwrap().path()).unwrap();
+    std::fs::remove_file(good).unwrap();
+
     let archive = tmp.path().join("evil.fid");
     std::fs::write(&archive, hostile_archive(&attack, tmp.path())).unwrap();
     let target = tmp.path().join("a/b/target");
     std::fs::create_dir_all(&target).unwrap();
     let result = unpack_fid(&archive, &target).map_err(|e| e.to_string());
     host.packages.unpacked = Some(result);
+    host.packages.advice = match attack.as_str() {
+        "has a path that leaves the folder" => "..",
+        "has an absolute path" => "absolute path",
+        "has a link" => "symlink",
+        _ => "exceeds limit",
+    };
     host.packages.work = Some(Work {
         tmp,
         package: target,
@@ -338,8 +355,10 @@ fn a_host_unpacks_a_hostile_archive(host: &mut Host, attack: String) {
 
 #[then("the unpack fails")]
 fn the_unpack_fails(host: &mut Host) {
-    let unpacked = host.packages.unpacked.as_ref().expect("the host tried");
-    assert!(unpacked.is_err(), "the host accepted the archive");
+    match host.packages.unpacked.as_ref().expect("the host tried") {
+        Ok(_) => panic!("the host accepted the archive"),
+        Err(error) => assert!(error.contains(host.packages.advice), "{error}"),
+    }
 }
 
 #[then("nothing was written outside the target folder")]
