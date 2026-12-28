@@ -44,8 +44,19 @@ fn ticker_descriptor() -> &'static PythonInterfaceDescriptor {
 
 /// Stage the py-ticker package into a fresh temp dir, vendor the in-tree SDK,
 /// and inject the real interface hash in place of the `.py` placeholder.
-fn stage(tmp: &tempfile::TempDir) -> PathBuf {
-    let plugins_root = tmp.path().to_path_buf();
+fn stage() -> PathBuf {
+    // Once: the tests share one interpreter, and it refuses a module of the same
+    // name from another folder (FIDIUS-T-0254).
+    static STAGED: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let staged = STAGED.get_or_init(|| {
+        let tmp = tempfile::TempDir::new().unwrap();
+        copy_plugin(tmp.path());
+        tmp
+    });
+    staged.path().to_path_buf()
+}
+
+fn copy_plugin(plugins_root: &std::path::Path) {
     let dest = plugins_root.join("py-ticker");
     copy_dir(&repo_root().join("tests/test-plugin-py-ticker"), &dest);
     copy_dir(
@@ -61,8 +72,6 @@ fn stage(tmp: &tempfile::TempDir) -> PathBuf {
         &format!("0x{:016X}", ticker_descriptor().interface_hash),
     );
     std::fs::write(&py, injected).unwrap();
-
-    plugins_root
 }
 
 fn repo_root() -> PathBuf {
@@ -94,8 +103,7 @@ fn tick_index() -> usize {
 
 #[test]
 fn discover_lists_streaming_python_plugin() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let plugins = stage(&tmp);
+    let plugins = stage();
     let host = PluginHost::builder().search_path(&plugins).build().unwrap();
     let infos = host.discover().unwrap();
     let info = infos
@@ -108,8 +116,7 @@ fn discover_lists_streaming_python_plugin() {
 
 #[tokio::test]
 async fn server_stream_yields_all_items() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let plugins = stage(&tmp);
+    let plugins = stage();
     let host = PluginHost::builder().search_path(&plugins).build().unwrap();
     let handle = host
         .load_python("py-ticker", ticker_descriptor())
@@ -131,8 +138,7 @@ async fn server_stream_yields_all_items() {
 
 #[tokio::test]
 async fn huge_stream_is_bounded_and_cancellable() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let plugins = stage(&tmp);
+    let plugins = stage();
     let host = PluginHost::builder().search_path(&plugins).build().unwrap();
     let handle = host
         .load_python("py-ticker", ticker_descriptor())
@@ -160,8 +166,7 @@ async fn huge_stream_is_bounded_and_cancellable() {
 
 #[tokio::test]
 async fn composition_pump_into_sink() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let plugins = stage(&tmp);
+    let plugins = stage();
     let host = PluginHost::builder().search_path(&plugins).build().unwrap();
     let handle = host
         .load_python("py-ticker", ticker_descriptor())

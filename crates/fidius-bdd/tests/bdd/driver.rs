@@ -17,6 +17,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use fidius_bdd::Runtime;
@@ -116,11 +117,36 @@ pub fn put(plugin: &Plugin, runtime: Runtime, folder: &Path) -> PathBuf {
     }
 }
 
+/// The module of a Python package.
+pub fn python_module(package: &Path) -> PathBuf {
+    let mut files = std::fs::read_dir(package)
+        .unwrap()
+        .map(|f| f.unwrap().path());
+    files
+        .find(|f| f.extension().is_some_and(|e| e == "py"))
+        .expect("the package has a module")
+}
+
 pub fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
         .unwrap()
+}
+
+/// Build the command `fidius`, with precompile, once in a run.
+pub fn cli() -> &'static Path {
+    static CLI: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    CLI.get_or_init(|| {
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "--quiet", "-p", "fidius-cli", "--features", "wasm"])
+            .current_dir(repository())
+            .status()
+            .expect("run cargo");
+        assert!(status.success(), "the build of fidius-cli failed");
+        let name = format!("fidius{}", std::env::consts::EXE_SUFFIX);
+        repository().join("target/debug").join(name)
+    })
 }
 
 /// Build the plugin once in a run, and give its library or its component.
@@ -179,7 +205,7 @@ pub fn try_build(plugin: &Plugin, target: Option<&'static str>) -> Result<PathBu
 }
 
 /// Make the folder of a package, with its manifest.
-fn package(packages: &Path, name: &str, runtime: &str, section: &str) -> PathBuf {
+pub fn package(packages: &Path, name: &str, runtime: &str, section: &str) -> PathBuf {
     let package = packages.join(name);
     std::fs::create_dir(&package).unwrap();
     let manifest = format!(
@@ -190,19 +216,30 @@ fn package(packages: &Path, name: &str, runtime: &str, section: &str) -> PathBuf
     package
 }
 
-/// The Python package: the module with the hash of the interface, and the SDK.
+/// The Python package: the module with the hash of the interface, and the SDK. The
+/// plugins of a process share their modules, so each package gets its own name.
 fn python_package(plugin: &Plugin, packages: &Path) -> PathBuf {
+    static PACKAGES: AtomicU32 = AtomicU32::new(0);
+    let module = format!(
+        "{}_{}",
+        plugin.name(),
+        PACKAGES.fetch_add(1, Ordering::Relaxed)
+    );
+    python_package_with(plugin, packages, &module)
+}
+
+/// The Python package, with this name for its module.
+pub fn python_package_with(plugin: &Plugin, packages: &Path, module: &str) -> PathBuf {
     let name = plugin.name();
-    let section = format!("[python]\nentry_module = \"{name}\"\n");
+    let section = format!("[python]\nentry_module = \"{module}\"\n");
     let package = package(packages, name, "python", &section);
 
-    let module = format!("{name}.py");
     let source = repository()
         .join(format!("tests/bdd/{}-py", plugin.krate))
-        .join(&module);
+        .join(format!("{name}.py"));
     let mut code = std::fs::read_to_string(source).unwrap();
     code.push_str(&format!("\n__interface_hash__ = {}\n", plugin.hash));
-    std::fs::write(package.join(module), code).unwrap();
+    std::fs::write(package.join(format!("{module}.py")), code).unwrap();
 
     let sdk = package.join("vendor/fidius");
     std::fs::create_dir_all(&sdk).unwrap();

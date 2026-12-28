@@ -17,6 +17,7 @@
 mod calling;
 mod driver;
 mod evolving;
+mod packages;
 mod trust;
 
 use std::path::Path;
@@ -41,6 +42,7 @@ pub struct Host {
     pub calling: calling::State,
     pub evolving: evolving::State,
     pub trust: trust::State,
+    pub packages: packages::State,
 }
 
 impl Host {
@@ -50,6 +52,7 @@ impl Host {
             calling: calling::State::default(),
             evolving: evolving::State::default(),
             trust: trust::State::default(),
+            packages: packages::State::default(),
         }
     }
 }
@@ -57,7 +60,9 @@ impl Host {
 /// Two features have this step.
 #[cucumber::when("the host loads it")]
 fn the_host_loads_it(host: &mut Host) {
-    if host.trust.is_ready() {
+    if host.packages.is_ready() {
+        packages::the_host_loads_it(host);
+    } else if host.trust.is_ready() {
         trust::the_host_loads_it(host);
     } else {
         evolving::the_host_loads_it(host);

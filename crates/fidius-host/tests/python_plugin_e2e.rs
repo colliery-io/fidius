@@ -48,8 +48,19 @@ use fidius_host::{PluginHost, PluginRuntimeKind};
 ///         └── fidius/
 ///             └── ...
 /// ```
-fn stage_plugin(tmp: &tempfile::TempDir) -> PathBuf {
-    let plugins_root = tmp.path().to_path_buf();
+fn stage_plugin() -> PathBuf {
+    // Once: the tests share one interpreter, and it refuses a module of the same
+    // name from another folder (FIDIUS-T-0254).
+    static STAGED: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let staged = STAGED.get_or_init(|| {
+        let tmp = tempfile::TempDir::new().unwrap();
+        copy_plugin(tmp.path());
+        tmp
+    });
+    staged.path().to_path_buf()
+}
+
+fn copy_plugin(plugins_root: &std::path::Path) {
     let dest = plugins_root.join("py-byte-pipe");
     let src = repo_root().join("tests/test-plugin-py-greeter");
 
@@ -61,8 +72,6 @@ fn stage_plugin(tmp: &tempfile::TempDir) -> PathBuf {
     let vendor = dest.join("vendor");
     std::fs::create_dir_all(&vendor).unwrap();
     copy_dir(&repo_root().join("python/fidius"), &vendor.join("fidius"));
-
-    plugins_root
 }
 
 fn repo_root() -> PathBuf {
@@ -98,8 +107,7 @@ fn byte_pipe_descriptor() -> &'static PythonInterfaceDescriptor {
 
 #[test]
 fn discover_lists_python_plugin_with_python_runtime() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let plugins = stage_plugin(&tmp);
+    let plugins = stage_plugin();
 
     let host = PluginHost::builder().search_path(&plugins).build().unwrap();
     let infos = host.discover().unwrap();
@@ -115,8 +123,7 @@ fn discover_lists_python_plugin_with_python_runtime() {
 
 #[test]
 fn typed_method_round_trips() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let plugins = stage_plugin(&tmp);
+    let plugins = stage_plugin();
     let host = PluginHost::builder().search_path(&plugins).build().unwrap();
 
     let handle = host
@@ -131,8 +138,7 @@ fn typed_method_round_trips() {
 
 #[test]
 fn raw_wire_method_round_trips_2mb() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let plugins = stage_plugin(&tmp);
+    let plugins = stage_plugin();
     let host = PluginHost::builder().search_path(&plugins).build().unwrap();
 
     let handle = host
@@ -153,14 +159,10 @@ fn raw_wire_method_round_trips_2mb() {
 
 #[test]
 fn tampered_interface_hash_is_rejected_at_load() {
-    // Rename the entry module to dodge the shared-`sys.modules` cache —
-    // earlier tests may have already imported `byte_pipe` so a re-import
-    // would silently reuse it. This is exactly the deployment constraint
-    // we document for production: each fresh load needs a fresh module
-    // name within one host process.
-    let tmp = tempfile::TempDir::new().unwrap();
-    let plugins = stage_plugin(&tmp);
-    let pkg_dir = plugins.join("py-byte-pipe");
+    // Its own copy, with its own module name: the tests share one interpreter.
+    let plugins = tempfile::TempDir::new().unwrap();
+    copy_plugin(plugins.path());
+    let pkg_dir = plugins.path().join("py-byte-pipe");
 
     // Rename the .py and the manifest's entry_module to a unique name.
     let original = pkg_dir.join("byte_pipe.py");
@@ -175,7 +177,10 @@ fn tampered_interface_hash_is_rejected_at_load() {
     let manifest = manifest.replace("byte_pipe", "byte_pipe_tampered");
     std::fs::write(&manifest_path, manifest).unwrap();
 
-    let host = PluginHost::builder().search_path(&plugins).build().unwrap();
+    let host = PluginHost::builder()
+        .search_path(plugins.path())
+        .build()
+        .unwrap();
     // `PluginHandle` (the Ok type) is not `Debug`, so match rather than unwrap_err.
     let err = match host.load_python("py-byte-pipe", byte_pipe_descriptor()) {
         Ok(_) => panic!("expected interface-hash mismatch to reject the load"),

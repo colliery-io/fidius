@@ -25,20 +25,20 @@ use fidius_test::fixture_keypair_with_seed;
 use marked::MarkedClient;
 use tempfile::TempDir;
 
-use crate::driver::{interface, load_from, put, Interface, Plugin};
+use crate::driver::{interface, load_from, put, python_module, Interface, Plugin};
 use crate::Host;
 
-static TRUSTED: Plugin = Plugin {
+pub static TRUSTED: Plugin = Plugin {
     krate: "marked",
     feature: Some("trusted"),
     native: "MarkedPlugin",
     hash: marked::__fidius_Marked::Marked_INTERFACE_HASH,
 };
-static INTRUDER: Plugin = Plugin {
+pub static INTRUDER: Plugin = Plugin {
     feature: Some("intruder"),
     ..TRUSTED
 };
-static INTERFACE: Interface = interface!(
+pub static INTERFACE: Interface = interface!(
     marked::__fidius_Marked,
     Marked_PYTHON_DESCRIPTOR,
     Marked_WASM_DESCRIPTOR
@@ -139,7 +139,7 @@ fn sign(plugin: &Path, seed: u8) {
 fn change(plugin: &Path, runtime: Runtime) {
     let file = match runtime {
         Runtime::Native => plugin.to_path_buf(),
-        Runtime::Python => plugin.join("trusted.py"),
+        Runtime::Python => python_module(plugin),
         Runtime::Wasm => plugin.join("plugin.wasm"),
     };
     let mut code = std::fs::read(&file).unwrap();

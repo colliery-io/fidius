@@ -12,6 +12,7 @@ publish = false
 suite = [
     "host",
     "dep:fidius",
+    "dep:bzip2",
     "dep:cucumber",
     "dep:ed25519-dalek",
     "dep:fidius-core",
@@ -22,6 +23,7 @@ suite = [
     "dep:serde",
     "dep:serde_json",
     "dep:speaker",
+    "dep:tar",
     "dep:tempfile",
     "dep:tokio",
 ]
@@ -30,6 +32,7 @@ suite = [
 host = []
 
 [dependencies]
+bzip2 = { workspace = true, optional = true }
 cucumber = { version = "0.23", optional = true }
 ed25519-dalek = { workspace = true, optional = true }
 fidius = { path = "../fidius", features = ["host"], optional = true }
@@ -41,6 +44,7 @@ order = { path = "../../tests/bdd/order", features = ["host"], optional = true }
 serde_json = { workspace = true, optional = true }
 speaker = { path = "../../tests/bdd/speaker", features = ["host"], optional = true }
 serde = { workspace = true, optional = true }
+tar = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros"], optional = true }
 

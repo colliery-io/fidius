@@ -42,6 +42,14 @@
 
 ### Fixed
 
+- **A Python plugin could run the code of another package** (FIDIUS-T-0254). When
+  the entry modules of two packages had the same name, the second plugin ran the
+  code of the first, with no error. This was also so for a new version of a
+  package in the same process. The host now refuses the second one.
+- **`fidius python-stub` made stubs that no host loads** (FIDIUS-T-0255), for an
+  interface with a `Result`, a map, a tuple or an array: the interface hash was
+  wrong. With a map or a type of your own, the file was also not valid Python.
+  Generate such a stub again.
 - A Python plugin can give back `None` for an `Option`, and an enum
   (FIDIUS-T-0250). The host gave a decode error before.
 - When a WASM plugin panics, the error of the call has the message of the panic
