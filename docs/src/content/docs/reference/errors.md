@@ -218,7 +218,7 @@ plugin '{name}' made no instance: it needs a config, the config has the wrong ty
 |---|---|
 | **Trigger** | A native plugin gave no instance to `PluginHandle::from_loaded()`, `from_descriptor()`, `configure_from_loaded()` or `configure_in_process()`. |
 | **Fields** | `name: String`. |
-| **Resolution** | Give a config of the type that the plugin declares. If `configure` panicked, the message of the panic is on stderr. A panic in a plugin built with fidius 0.6.1 or earlier still ends the host: build it again. |
+| **Resolution** | Give a config of the type that the plugin declares. If `configure` panicked, the message of the panic is on stderr. |
 
 #### `LibLoading`
 

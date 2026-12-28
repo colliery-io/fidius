@@ -2,7 +2,19 @@
 
 # Changelog
 
-## Unreleased
+## 0.7.0 — a host refuses a plugin that it cannot call safely
+
+A native plugin could run the wrong method, or end the host process, with no
+error. This release closes the known cases (FIDIUS-T-0240, FIDIUS-T-0242,
+FIDIUS-T-0243). It also fixes signed packages and optional methods.
+
+To upgrade:
+
+1. Build each native (cdylib) plugin again with fidius 0.7. A 0.7 host refuses
+   the old ones.
+2. Add a `?` after `PluginHandle::from_loaded(..)` and
+   `<Trait>Client::from_handle(..)`.
+3. Delete each call of `load_policy`.
 
 ### Removed
 
@@ -44,20 +56,19 @@
   With no config, or one that does not decode, the first call used a null
   instance. A panic in `configure` ended the process at once. Each one now gives
   `LoadError::ConfigRefused`. A panic in the `Drop` of a plugin ended the process
-  too, and does not now. For the panics, build the plugin again. `fidius test`
-  says that a plugin that needs a config is not tested. It crashed before.
+  too, and does not now. `fidius test` says that a plugin that needs a config is
+  not tested. It crashed before.
 - **A host could call the wrong method of a native plugin** (FIDIUS-T-0243). The
   typed client did not check the plugin. With a plugin of another interface, or
   one built before the methods of the trait moved, a call ran another method,
   with no error. `from_handle` and `in_process` now refuse such a plugin. A host
   that calls by index can do the check with `PluginHandle::check_interface`.
-  Moved methods are found only in plugins that you build with this release.
   Put a new optional method at the end of the trait: old plugins then still work.
 - **A native plugin could run the wrong method** (FIDIUS-T-0240). When the
   methods of a `#[plugin_impl]` block were in another order than in the trait, a
   call of one method ran another one, with no error. The order does not matter
-  now. The fault is in the built library: compare the order in your plugins, and
-  build again each one where it differs. Python and WASM plugins did not have it.
+  now. The fault is in the built library, so the new build of the plugin fixes it.
+  Python and WASM plugins did not have it.
 - `fidius_build::emit_wit` leaves out a `#[derive(WitType)]` type that no method
   uses. The plugin did not compile with one.
 - Optional methods of Python and WASM plugins (FIDIUS-T-0227). The typed
@@ -86,7 +97,17 @@
 
 ### Compatibility
 
-The native ABI and the interface hashes do not change. Rust API changes:
+**Rebuild native plugins.** `ABI_VERSION` is now 700 (was 600; derived from the
+minor version, FIDIUS-A-0002). A 0.7 host refuses a native (cdylib) plugin built
+with fidius 0.6.x, with `LoadError::IncompatibleAbiVersion`. WASM components and
+Python plugins are not checked against `ABI_VERSION`: they load unchanged.
+Interface hashes do not change, except in a Python stub of an interface with an
+optional method (see Fixed).
+
+Rust API changes, with those in Removed and Changed:
+
+- `PluginDescriptor` has a new field at its end, `method_ids`. Code that builds
+  one with a struct literal (not through the macros) does not compile.
 
 - The generated `new_<trait>_vtable` function is gone. `<Trait>_VTableBuilder`
   takes its place, with one setter for each method. Only generated code used it.

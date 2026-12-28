@@ -97,7 +97,7 @@ edition = "2021"
 host = ["fidius/host"]
 
 [dependencies]
-fidius = "0.6"
+fidius = "0.7"
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -171,7 +171,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 calculator-interface = { path = "../calculator-interface" }
-fidius = "0.6"
+fidius = "0.7"
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -244,7 +244,7 @@ edition = "2021"
 # generated CalculatorClient type and pulls in fidius-host through the
 # fidius facade.
 calculator-interface = { path = "../calculator-interface", features = ["host"] }
-fidius-host = "0.6"
+fidius-host = "0.7"
 ```
 
 ### calculator-host/src/main.rs

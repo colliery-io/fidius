@@ -175,9 +175,8 @@ impl PluginHandle {
     ///
     /// It compares the name of the interface and its hash, and for a native
     /// plugin the place of each method. Python and WASM plugins find methods by
-    /// name. One side can have more optional methods at the end. A native plugin
-    /// from fidius 0.6.1 or earlier does not say where its methods are: this
-    /// checks its name and hash only.
+    /// name. One side can have more optional methods at the end. A descriptor that
+    /// does not say where its methods are gets the check of its name and hash only.
     ///
     /// # Errors
     ///

@@ -99,8 +99,9 @@ A host that calls methods by index does the same check itself:
 handle.check_interface(&my_api::__fidius_ImageFilter::ImageFilter_LAYOUT)?;
 ```
 
-A plugin from fidius 0.6.1 or earlier has no `method_ids`. For such a plugin
-only the name of the interface and the hash are checked.
+`method_ids` came in fidius 0.7.0. A 0.7 host does not load a native plugin from
+an earlier version (its `ABI_VERSION` is different), so each native plugin that
+loads has them.
 
 ## The Capability Bitfield
 

@@ -236,7 +236,7 @@ fn magic_bytes_value() {
 fn version_constants() {
     assert_eq!(REGISTRY_VERSION, 1);
     // ABI_VERSION = MAJOR * 10000 + MINOR * 100 when MAJOR == 0 (pre-1.0 rule,
-    // ADR-0002): 500 for 0.5.x, 600 for 0.6.x. Pre-1.0, every minor bump is an
+    // ADR-0002): 500 for 0.5.x, 600 for 0.6.x, 700 for 0.7.x. Pre-1.0, every minor bump is an
     // ABI break — cdylib plugins must be recompiled.
     assert_eq!(ABI_VERSION, expected_abi_version());
 }
