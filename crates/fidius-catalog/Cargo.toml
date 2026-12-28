@@ -21,6 +21,8 @@ fidius-core = { path = "../fidius-core", version = "0.6.1" }
 async-trait = { workspace = true }
 # In the signatures of `BlobStore`.
 bytes = "1"
+# In the signatures of the key lists and of `Signer`.
+ed25519-dalek = { workspace = true }
 # The host must use the same versions: see the docs of the module `postgres`.
 deadpool-diesel = { version = "0.7", features = ["postgres"], optional = true }
 diesel = { version = "2.3", default-features = false, features = ["postgres"], optional = true }

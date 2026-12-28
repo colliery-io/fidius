@@ -51,6 +51,7 @@ impl Fixture {
             .index(self.index.clone())
             .blobs(self.blobs.clone())
             .cache(self.tmp.path().join("cache"))
+            .allow_unsigned()
             .build()
             .unwrap()
     }
@@ -118,6 +119,8 @@ fn names(list: &[Listed]) -> Vec<String> {
 #[test]
 fn each_setting_is_required() {
     let e = Catalog::builder().build().err().unwrap();
+    assert!(matches!(e, CatalogError::NoKeys), "{e}");
+    let e = Catalog::builder().allow_unsigned().build().err().unwrap();
     assert!(
         matches!(
             e,
@@ -132,6 +135,7 @@ fn each_setting_is_required() {
         .index(FileIndex::new("i"))
         .blobs(FileBlobStore::new("b"))
         .cache("c")
+        .allow_unsigned()
         .build()
         .err()
         .unwrap();
@@ -379,6 +383,7 @@ async fn a_slow_prune_does_not_take_the_bytes_of_a_short_publish() {
         .index(SlowIndex(f.index.clone()))
         .blobs(f.blobs.clone())
         .cache(f.tmp.path().join("cache"))
+        .allow_unsigned()
         .build()
         .unwrap();
     // The bytes are in the store when the prune starts, and the entry comes

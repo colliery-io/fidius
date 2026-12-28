@@ -58,6 +58,9 @@
 - The feature `object-store` of `fidius-catalog`: the index and the bytes in S3,
   Google Cloud Storage, Azure or another object store (FIDIUS-T-0236). The host
   gives an `object_store` 0.14 client.
+- The trust rules of the catalog (FIDIUS-T-0231, FIDIUS-A-0014): the key lists
+  `author_keys` and `builder_keys`, `allow_unsigned` for development, the signed
+  `build.json`, and the trait `Signer` for a key in a key service.
 - `fidius_python::load_python_plugin_exact`.
 - `fidius_core::package::prepare_package`, the step that adds the Python
   dependencies, to call before a sign. Also `is_signed` and `PackChange`.

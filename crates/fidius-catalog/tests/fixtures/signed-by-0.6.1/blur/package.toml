@@ -1,0 +1,8 @@
+[package]
+name = "blur"
+version = "1.2.0"
+interface = "image-filter"
+interface_version = 1
+
+[metadata]
+category = "image"
