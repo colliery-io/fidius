@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use ed25519_dalek::VerifyingKey;
 use fidius_core::package::PackageRuntime;
+use fidius_host::PluginHost;
 
 use crate::cache::Cache;
 use crate::files::blocking;
@@ -39,17 +40,16 @@ use crate::{
 ///     .author_keys([author_key])
 ///     .builder_keys([builder_key])
 ///     .build()?;
-/// for plugin in catalog.list(&ListFilter::default()).await? {
-///     println!("{} {:?}", plugin.name, plugin.version);
-/// }
+/// let blur: ImageFilterClient = catalog.load("blur").await?;
 /// ```
 #[derive(Clone)]
 pub struct Catalog {
     pub(crate) namespace: Name,
     pub(crate) index: Arc<dyn CatalogIndex>,
     pub(crate) blobs: Arc<dyn BlobStore>,
-    cache: Cache,
+    pub(crate) cache: Cache,
     pub(crate) trust: Trust,
+    pub(crate) host: Arc<PluginHost>,
 }
 
 /// Makes a [`Catalog`]. The namespace, the index, the blobs and the cache are
@@ -61,6 +61,7 @@ pub struct CatalogBuilder {
     blobs: Option<Arc<dyn BlobStore>>,
     cache: Option<PathBuf>,
     trust: Trust,
+    host: Option<PluginHost>,
 }
 
 impl CatalogBuilder {
@@ -83,9 +84,10 @@ impl CatalogBuilder {
         self
     }
 
-    /// The folder on this machine that plugins load from. Several hosts can
-    /// share it. Only the user of the host may write to it: a file that
-    /// changes after the check and before the load would run.
+    /// The folder on this machine that plugins load from. Several hosts of one
+    /// user can share it. Only that user may write to it: a file that changes
+    /// after the check and before the load would run. The catalog makes the
+    /// folder like that, and refuses one that other users can write to.
     pub fn cache(mut self, dir: impl Into<PathBuf>) -> Self {
         self.cache = Some(dir.into());
         self
@@ -110,6 +112,15 @@ impl CatalogBuilder {
         self
     }
 
+    /// The host that loads the plugins. It has the settings for each load: the
+    /// egress policy, the TLS roots, the async workers. Its search paths and its
+    /// signature settings have no effect here. Without this call, it is a
+    /// `PluginHost` with no settings.
+    pub fn host(mut self, host: PluginHost) -> Self {
+        self.host = Some(host);
+        self
+    }
+
     /// Accept packages and builds that have no signature, for development. Then
     /// each person who can write to the storage can run code in this host.
     ///
@@ -130,6 +141,10 @@ impl CatalogBuilder {
             blobs: self.blobs.ok_or(missing("blobs"))?,
             cache: Cache::new(self.cache.ok_or(missing("cache"))?),
             trust: self.trust,
+            host: Arc::new(match self.host {
+                Some(host) => host,
+                None => PluginHost::builder().build().map_err(CatalogError::Load)?,
+            }),
         })
     }
 }

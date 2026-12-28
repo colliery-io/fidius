@@ -190,10 +190,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          # A test loads a WASM plugin.
+          targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@v2
         with:
           key: catalog
       # The Postgres backend (FIDIUS-T-0235) links libpq.
       - run: sudo apt-get update && sudo apt-get install -y libpq-dev
-      - run: cargo clippy -p fidius-catalog --all-features --all-targets -- -D warnings
+      # `--no-deps`: the other jobs lint the other crates.
+      - run: cargo clippy --no-deps -p fidius-catalog --all-features --all-targets -- -D warnings
       - run: cargo test -p fidius-catalog --all-features

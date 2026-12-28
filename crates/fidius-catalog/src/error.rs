@@ -195,6 +195,68 @@ pub enum CatalogError {
         runtime: &'static str,
     },
 
+    /// A Rust package has no build that this host can load.
+    #[error(
+        "{id} has no build for {platform}, ABI {abi_version}; it has: {}",
+        if .available.is_empty() { "none".to_string() } else { .available.join("; ") }
+    )]
+    NoBuild {
+        /// The version.
+        id: Box<PackageId>,
+        /// The platform of this host.
+        platform: String,
+        /// The fidius ABI version of this host.
+        abi_version: u32,
+        /// The builds that exist.
+        available: Vec<String>,
+    },
+
+    /// Each version of the package is a pre-release, so there is no latest one.
+    #[error("each version of '{name}' is a pre-release: name the version to load")]
+    NoRelease {
+        /// The package.
+        name: String,
+    },
+
+    /// This process loaded a different version of the Python package, or tried
+    /// to.
+    #[error(
+        "cannot load {wanted}: this process has version {loaded} of the package. Python keeps \
+         its modules until the process ends: restart the process to load {wanted}"
+    )]
+    PythonPackageInUse {
+        /// The version that does not load.
+        wanted: Box<PackageId>,
+        /// The version that this process has.
+        loaded: String,
+    },
+
+    /// Python has a module with the name of the entry module, from a different
+    /// package or from Python itself, and keeps it until the process ends.
+    #[error(
+        "cannot load {wanted}: this process has the Python module '{module}' from {loaded}. \
+         Python keeps one module for each name: restart the process to load {wanted}"
+    )]
+    PythonModuleInUse {
+        /// The module.
+        module: String,
+        /// The package that does not load.
+        wanted: String,
+        /// The package that has the module, and its file.
+        loaded: String,
+    },
+
+    /// The local cache is of a different user, or other users can write to it.
+    #[error("a different user can write to the cache {path}: use a folder of this user only")]
+    CacheNotPrivate {
+        /// The folder.
+        path: String,
+    },
+
+    /// The host could not load the plugin.
+    #[error(transparent)]
+    Load(fidius_host::LoadError),
+
     /// The active version cannot be removed.
     #[error("{id} is active: activate a different version, or deactivate the package, first")]
     VersionActive {

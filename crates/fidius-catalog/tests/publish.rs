@@ -515,7 +515,9 @@ async fn a_wrong_build_stores_nothing() {
     assert!(matches!(e, Err(CatalogError::SignatureInvalid { .. })));
     let e = catalog.add_build("blur", "1.2.0", good(), None).await;
     assert!(matches!(e, Err(CatalogError::SignatureMissing { .. })));
-    let e = catalog.add_build("blur", "9", good(), Some(builder)).await;
+    let e = catalog
+        .add_build("blur", "9.0.0", good(), Some(builder))
+        .await;
     assert!(matches!(e, Err(CatalogError::VersionNotFound { .. })));
     let no_platform = NewBuild {
         platform: String::new(),

@@ -33,6 +33,6 @@ pub mod value_bridge;
 
 pub use error::pyerr_to_plugin_error;
 pub use handle::{PythonCallError, PythonPluginHandle};
-pub use interpreter::ensure_initialized;
+pub use interpreter::{disable_bytecode, ensure_initialized};
 pub use loader::{load_python_plugin, load_python_plugin_configured, PythonLoadError};
 pub use stream::{PyStreamStep, PythonStream};

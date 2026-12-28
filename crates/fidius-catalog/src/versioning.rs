@@ -65,9 +65,15 @@ pub struct Versioning {
 
 /// The place of a version in the order of its scheme.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Rank {
+pub(crate) enum Rank {
     Semver(semver::Version),
     Increasing(u64),
+}
+
+impl Rank {
+    pub(crate) fn is_pre_release(&self) -> bool {
+        matches!(self, Self::Semver(version) if !version.pre.is_empty())
+    }
 }
 
 impl Versioning {
@@ -96,7 +102,7 @@ impl Versioning {
     }
 
     /// `None` when the version does not fit the scheme.
-    fn rank(&self, version: &str) -> Option<Rank> {
+    pub(crate) fn rank(&self, version: &str) -> Option<Rank> {
         match self.scheme {
             Scheme::Semver => semver::Version::parse(version).ok().map(Rank::Semver),
             Scheme::Increasing => {

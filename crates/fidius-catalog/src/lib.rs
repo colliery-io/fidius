@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The fidius plugin catalog. A [`Catalog`] manages the plugins of one
-//! namespace.
+//! The fidius plugin catalog: hosts publish, store and load plugins from
+//! authors. A [`Catalog`] has the plugins of one namespace.
 //!
 //! The storage has two parts, and each one has its own trait:
 //!
@@ -40,6 +40,7 @@ mod entry;
 mod error;
 mod file;
 mod files;
+mod load;
 mod name;
 #[cfg(feature = "object-store")]
 pub mod object;
@@ -58,6 +59,7 @@ pub use digest::Digest;
 pub use entry::{BlobRef, Build, Entry, Listed, Manifest, Package, PackageId};
 pub use error::CatalogError;
 pub use file::{FileBlobStore, FileIndex};
+pub use load::PLATFORM;
 pub use name::{Name, PluginRef};
 pub use publish::{FetchedPackage, NewBuild, Publication};
 pub use storage::{BlobStore, CatalogIndex, Published};

@@ -141,6 +141,23 @@ pub enum LoadError {
     #[error("python load failed: {0}")]
     PythonLoad(String),
 
+    /// Python would take the entry module of the package from another place
+    /// (FIDIUS-T-0254). Only `load_path` gives this; the other calls give
+    /// `PythonLoad`.
+    #[error(
+        "Python takes module '{module}' of the package at {package} from {loaded}. \
+         The Python plugins of a process share their modules: restart the process to load this \
+         package"
+    )]
+    PythonModuleTaken {
+        /// The entry module, or a parent of it.
+        module: String,
+        /// The package that does not load.
+        package: String,
+        /// Where Python has the module from.
+        loaded: String,
+    },
+
     /// WASM component loader failed (only produced with the `wasm` feature on).
     /// Wraps wasmtime/instantiation errors as a string to keep the public enum
     /// type-clean across feature gates.
