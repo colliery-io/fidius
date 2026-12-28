@@ -31,7 +31,10 @@ use fidius_catalog::{
     BlobRef, BlobStore, Catalog, CatalogBuilder, CatalogError, CatalogIndex, Digest, Entry,
     FileBlobStore, FileIndex, NewBuild, SigningKey,
 };
-use fidius_host::{LoadOptions, TypedClient};
+use fidius_core::descriptor::InterfaceLayout;
+use fidius_core::python_descriptor::PythonInterfaceDescriptor;
+use fidius_core::wasm_descriptor::WasmInterfaceDescriptor;
+use fidius_host::{LoadError, LoadOptions, PluginHandle, PluginInterface, TypedClient};
 use fidius_test::dylib_fixture;
 use test_plugin_smoke::{GreetConfig, GreeterClient};
 
@@ -215,6 +218,51 @@ pub fn err<T>(result: Result<T, CatalogError>) -> CatalogError {
 }
 
 pub const GREETER: &str = "hello::ConfiguredGreeter";
+
+/// A client for the interface of [`one_plugin`]: what a plugin says about
+/// itself.
+pub struct Raw(pub PluginHandle);
+
+static RAW: OnceLock<PluginInterface> = OnceLock::new();
+
+impl TypedClient for Raw {
+    fn interface() -> PluginInterface {
+        *RAW.get().unwrap()
+    }
+    fn from_handle(handle: PluginHandle) -> Result<Self, LoadError> {
+        Ok(Self(handle))
+    }
+}
+
+/// A library with one plugin, and the name of the plugin.
+pub fn one_plugin() -> (PathBuf, String) {
+    let library = library("test-plugin-contract");
+    let info = fidius_host::loader::load_library(&library).unwrap().plugins[0]
+        .info
+        .clone();
+    let (name, hash) = (&*info.interface_name.leak(), info.interface_hash);
+    RAW.get_or_init(|| {
+        PluginInterface::new(
+            Box::leak(Box::new(InterfaceLayout {
+                name,
+                hash,
+                methods: &[],
+            })),
+            Box::leak(Box::new(PythonInterfaceDescriptor {
+                interface_name: name,
+                interface_hash: hash,
+                methods: &[],
+            })),
+            Box::leak(Box::new(WasmInterfaceDescriptor {
+                interface_name: name,
+                interface_export: "",
+                interface_hash: hash,
+                methods: &[],
+            })),
+        )
+    });
+    (library, info.name)
+}
 
 /// A Python greeter. Each test has its own module: one process has one
 /// interpreter.

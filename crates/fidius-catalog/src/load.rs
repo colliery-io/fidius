@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bytes::Bytes;
 use fidius_core::descriptor::ABI_VERSION;
 use fidius_core::package::{load_manifest_untyped, PackageRuntime};
+use fidius_host::loader::load_library;
 use fidius_host::types::PluginRuntimeKind;
 use fidius_host::{LoadError, LoadOptions, TypedClient};
 
@@ -91,6 +92,8 @@ pub(crate) struct Opened<C> {
     pub(crate) client: C,
     /// The name that the plugin gives itself.
     pub(crate) plugin: String,
+    /// If the package has no other plugin, so that its name is not necessary.
+    pub(crate) only: bool,
     pub(crate) runtime: PluginRuntimeKind,
 }
 
@@ -233,12 +236,20 @@ impl Catalog {
         let interface = C::interface();
         let host = Arc::clone(&self.host);
         let options = options.sealed();
-        let handle = blocking(move || {
+        let (handle, only) = blocking(move || {
+            // A Python or WASM package has one plugin.
+            let mut only = true;
             if path.is_dir() {
                 let manifest = load_manifest_untyped(&path).map_err(CatalogError::Package)?;
                 if manifest.package.runtime() == PackageRuntime::Python {
                     claim_python(&id, entry.digest)?;
                 }
+            } else {
+                only = load_library(&path)
+                    .map_err(CatalogError::Load)?
+                    .plugins
+                    .len()
+                    == 1;
             }
             let plugin = plugin.as_ref().map(|name| name.as_str());
             let handle = host
@@ -246,13 +257,14 @@ impl Catalog {
                 .map_err(|e| load_error(&id, e))?;
             // Until the process ends: Python imports files also later.
             hold.keep();
-            Ok(handle)
+            Ok((handle, only))
         })
         .await?;
         let (plugin, runtime) = (handle.info().name.clone(), handle.info().runtime);
         Ok(Opened {
             client: C::from_handle(handle).map_err(CatalogError::Load)?,
             plugin,
+            only,
             runtime,
         })
     }

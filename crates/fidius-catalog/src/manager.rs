@@ -28,6 +28,7 @@ use crate::{Catalog, CatalogError, Name, PluginRef};
 
 /// What an unload did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Unloaded {
     /// The manager has no such plugin.
     NotLoaded,
@@ -46,6 +47,14 @@ pub enum Unloaded {
 ///
 /// A plugin name is `package@version::Plugin`, as in [`Catalog::load_with`].
 /// The version and the plugin are optional.
+///
+/// # For your own manager
+///
+/// - Loads of one plugin at the same time give one client.
+/// - A plugin has one client type. A load with a different one fails with
+///   [`CatalogError::OtherClient`].
+/// - A load that fails leaves nothing.
+/// - An error that has no better variant is a [`CatalogError::storage`].
 #[async_trait]
 pub trait PluginManager: Send + Sync {
     /// The client of a plugin: the loaded one, whatever its options were, or
@@ -62,7 +71,8 @@ pub trait PluginManager: Send + Sync {
 
     /// Load a plugin with options. When it is loaded already, it fails with
     /// [`CatalogError::AlreadyLoaded`]: the loaded one can have other options.
-    /// Then use [`Self::load`], or unload it first.
+    /// So load each plugin that needs options in one place, at the start, and
+    /// use [`Self::load`] elsewhere.
     async fn load_with<C>(
         &self,
         plugin: &str,
@@ -81,10 +91,21 @@ pub trait PluginManager: Send + Sync {
         C: TypedClient + Send + Sync + 'static;
 
     /// Let go of a plugin. A name with no version is each loaded version, and
-    /// one with no plugin is each loaded plugin of the package.
+    /// one with no plugin is each loaded plugin of the package. The version can
+    /// be one that the catalog does not have any more.
     ///
-    /// It does not stop a call, and a client that the host still has works: the
-    /// plugin is freed when the last one drops.
+    /// It does not stop a call, and a client that the host still has works. When
+    /// the last client drops:
+    ///
+    /// - Native: the async runtime of the plugin stops, and the library unloads.
+    ///   The drop waits for that, so do it off the async threads. The system can
+    ///   keep the library in memory; macOS always does. Then a load of the same
+    ///   file with other host functions fails.
+    /// - WASM: the instance and its memory are freed.
+    /// - Python: nothing. The modules stay until the process ends.
+    ///
+    /// When the caller drops the future before its end, the plugin can be
+    /// unloaded or not.
     async fn unload(&self, plugin: &str) -> Result<Unloaded, CatalogError>;
 }
 
@@ -92,21 +113,11 @@ pub trait PluginManager: Send + Sync {
 struct Loaded {
     /// The name that the plugin gives itself.
     plugin: String,
-    /// If the package has no other plugin, so that its name is not necessary.
+    /// If the package has no other plugin.
     only: bool,
     runtime: PluginRuntimeKind,
     /// An `Arc<C>` for the client type of the load.
     client: Box<dyn Any + Send + Sync>,
-}
-
-impl Loaded {
-    fn is(&self, plugin: Option<&Name>) -> bool {
-        plugin.map_or(self.only, |name| name.as_str() == self.plugin)
-    }
-
-    fn client<C: Send + Sync + 'static>(&self) -> Option<Arc<C>> {
-        self.client.downcast_ref::<Arc<C>>().cloned()
-    }
 }
 
 /// The loaded plugins of one version. The lock is held during a load, so that
@@ -117,6 +128,13 @@ type Slot = Arc<tokio::sync::Mutex<Vec<Loaded>>>;
 ///
 /// Each load reads the index, to find the version. So keep the client in place
 /// of a load for each call. A clone shares the loaded plugins.
+///
+/// While a plugin loads, other loads of the same version of its package wait. So
+/// a plugin must not wait for a load of its own package when it starts, for
+/// example in a host function.
+///
+/// The files of a loaded plugin stay in the local cache until the process ends,
+/// also after an unload.
 #[derive(Clone)]
 pub struct CatalogManager {
     catalog: Catalog,
@@ -148,46 +166,29 @@ impl CatalogManager {
             Arc::clone(slots.entry(key).or_default())
         };
         let mut slot = slot.lock().await;
-        // A client of a different type is not the one that the caller wants:
-        // the load then says if the plugin has that interface.
-        let plugin = wanted.plugin.clone();
-        let loaded = |slot: &Vec<Loaded>, plugin: Option<&Name>| {
-            slot.iter()
-                .filter(|loaded| loaded.is(plugin))
-                .find_map(Loaded::client::<C>)
-        };
-        let already = |id| CatalogError::AlreadyLoaded { id: Box::new(id) };
-        if let Some(client) = loaded(&slot, plugin.as_ref()) {
-            return match options {
-                None => Ok(client),
-                Some(_) => Err(already(wanted.id)),
+        let asked = wanted.plugin.as_ref().map(Name::as_str);
+        let loaded = slot
+            .iter()
+            .find(|loaded| asked.map_or(loaded.only, |name| name == loaded.plugin));
+        if let Some(loaded) = loaded {
+            let plugin = format!("{}::{}", wanted.id, loaded.plugin);
+            return match (loaded.client.downcast_ref::<Arc<C>>(), options) {
+                (_, Some(_)) => Err(CatalogError::AlreadyLoaded { plugin }),
+                (None, None) => Err(CatalogError::OtherClient { plugin }),
+                (Some(client), None) => Ok(Arc::clone(client)),
             };
         }
-        let with_options = options.is_some();
-        let id = wanted.id.clone();
+        let opened = self.catalog.open::<C>(wanted, options.unwrap_or_default());
         let Opened {
             client,
-            plugin: name,
+            plugin,
+            only,
             runtime,
-        } = self
-            .catalog
-            .open::<C>(wanted, options.unwrap_or_default())
-            .await?;
-        // Loaded before by its name, and now with no name.
-        let same = slot
-            .iter_mut()
-            .find(|loaded| loaded.plugin == name && loaded.client::<C>().is_some());
-        if let Some(same) = same {
-            same.only |= plugin.is_none();
-            return match same.client() {
-                Some(client) if !with_options => Ok(client),
-                _ => Err(already(id)),
-            };
-        }
+        } = opened.await?;
         let client = Arc::new(client);
         slot.push(Loaded {
-            plugin: name,
-            only: plugin.is_none(),
+            plugin,
+            only,
             runtime,
             client: Box::new(Arc::clone(&client)),
         });
@@ -246,17 +247,27 @@ impl PluginManager for CatalogManager {
                 .map(|(_, slot)| Arc::clone(slot))
                 .collect()
         };
-        let mut removed = Vec::new();
-        for slot in slots {
-            let mut slot = slot.lock().await;
-            let is = |loaded: &Loaded| {
-                let name = plugin.as_ref().map(Name::as_str);
-                name.is_none_or(|name| name == loaded.plugin)
-            };
-            let (gone, stay) = slot.drain(..).partition(is);
-            *slot = stay;
-            removed.extend::<Vec<_>>(gone);
+        // First all locks, in the order of the map: when the caller stops the
+        // wait for a slow load, nothing is unloaded yet.
+        let mut locked = Vec::new();
+        for slot in &slots {
+            locked.push(slot.lock().await);
         }
+        let asked = plugin.as_ref().map(Name::as_str);
+        let mut removed = Vec::new();
+        for slot in &mut locked {
+            let is = |loaded: &mut Loaded| asked.is_none_or(|name| name == loaded.plugin);
+            removed.extend(slot.extract_if(.., is));
+        }
+        drop(locked);
+        drop(slots);
+        // The empty slots that no load uses.
+        self.slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|_, slot| {
+                Arc::strong_count(slot) > 1 || slot.try_lock().is_ok_and(|slot| !slot.is_empty())
+            });
         let result = if removed.is_empty() {
             Unloaded::NotLoaded
         } else if removed
@@ -267,7 +278,7 @@ impl PluginManager for CatalogManager {
         } else {
             Unloaded::Released
         };
-        // The end of a plugin can run its code.
+        // The end of a plugin can run its code, and wait for it.
         blocking(move || {
             drop(removed);
             Ok(())

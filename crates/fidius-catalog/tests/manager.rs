@@ -112,14 +112,89 @@ async fn a_failed_load_leaves_nothing() {
         manager.unload(CALCULATOR).await.unwrap(),
         Unloaded::NotLoaded
     );
-    // Also when the right client is loaded.
     let _calculator: Arc<CalculatorClient> = manager.load(CALCULATOR).await.unwrap();
-    err(manager.load::<BytePipeClient>(CALCULATOR).await);
+    let e = err(manager.load::<BytePipeClient>(CALCULATOR).await);
+    assert!(matches!(e, CatalogError::OtherClient { .. }), "{e}");
     // The package has several plugins, whatever is loaded.
     let e = err(manager.load::<CalculatorClient>("hello").await);
     assert!(
         matches!(e, CatalogError::Load(LoadError::PluginNameRequired { .. })),
         "{e}"
+    );
+}
+
+/// The package has one plugin, so its name is not necessary, in any order.
+#[tokio::test]
+async fn the_only_plugin_of_a_package_needs_no_name() {
+    let (library, plugin) = one_plugin();
+    let f = Fixture::new();
+    f.publish_native("one", "1.0.0", &library).await;
+    let manager = CatalogManager::new(f.catalog());
+    let named = format!("one::{plugin}");
+    for (first, second) in [(&*named, "one"), ("one", &*named)] {
+        let client: Arc<Raw> = manager.load(first).await.unwrap();
+        let same = manager.load(second).await.unwrap();
+        assert!(Arc::ptr_eq(&client, &same), "{first}, then {second}");
+        let e = err(manager.load_with::<Raw>(second, LoadOptions::new()).await);
+        assert!(matches!(e, CatalogError::AlreadyLoaded { .. }), "{e}");
+        manager.unload(second).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_goes_on_during_an_unload() {
+    let (_f, manager) = fixture(&["1.0.0"]).await;
+    let client: Arc<CalculatorClient> = manager.load(CALCULATOR).await.unwrap();
+    let (started, start) = std::sync::mpsc::channel();
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let calls = std::thread::spawn(move || {
+        let mut calls = 0;
+        while stopped.try_recv().is_err() {
+            assert_eq!(client.add_direct(&2, &3).unwrap(), 5);
+            calls += 1;
+            let _ = started.send(calls);
+        }
+    });
+    start.recv().unwrap();
+    assert_eq!(manager.unload("hello").await.unwrap(), Unloaded::Released);
+    // Calls that start after the unload.
+    let calls_so_far = start.try_iter().last().unwrap_or(1);
+    while start.recv().unwrap() < calls_so_far + 10 {}
+    stop.send(()).unwrap();
+    calls.join().unwrap();
+}
+
+/// The caller stops to wait. Then the plugin is there, and not lost.
+#[cfg(feature = "python")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unload_that_waits_for_a_load_unloads_nothing_yet() {
+    let f = Fixture::new();
+    f.publish_native("mixed", "1.0.0", smoke()).await;
+    let slow = greeter("mixed", "2.0.0", "manager_slow", "");
+    let file = slow.path().join("manager_slow.py");
+    let code = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("import time\ntime.sleep(2)\n{code}")).unwrap();
+    f.publish(slow.path()).await;
+    let manager = CatalogManager::new(f.catalog());
+    let name = "mixed::BasicCalculator";
+    let client: Arc<CalculatorClient> = manager.load(name).await.unwrap();
+    let load = tokio::spawn({
+        let manager = manager.clone();
+        async move {
+            let load = manager.load_with::<GreeterClient>("mixed@2.0.0", greeting("Hej"));
+            load.await.map(|_| ())
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    let short = std::time::Duration::from_millis(100);
+    let unload = tokio::time::timeout(short, manager.unload("mixed")).await;
+    assert!(unload.is_err(), "it waits for the load");
+    let same = manager.load(name).await.unwrap();
+    assert!(Arc::ptr_eq(&client, &same));
+    load.await.unwrap().unwrap();
+    assert_eq!(
+        manager.unload("mixed").await.unwrap(),
+        Unloaded::NeedsRestart
     );
 }
 
@@ -288,18 +363,20 @@ impl PluginManager for Fake {
     where
         C: TypedClient + Send + Sync + 'static,
     {
-        self.load(plugin).await
+        Err(CatalogError::AlreadyLoaded {
+            plugin: plugin.to_string(),
+        })
     }
 
     async fn load_latest_with<C>(
         &self,
         plugin: &str,
-        _: LoadOptions,
+        options: LoadOptions,
     ) -> Result<Arc<C>, CatalogError>
     where
         C: TypedClient + Send + Sync + 'static,
     {
-        self.load(plugin).await
+        self.load_with(plugin, options).await
     }
 
     async fn unload(&self, plugin: &str) -> Result<Unloaded, CatalogError> {

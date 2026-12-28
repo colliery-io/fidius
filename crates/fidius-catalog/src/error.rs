@@ -213,10 +213,18 @@ pub enum CatalogError {
 
     /// A [`PluginManager`](crate::PluginManager) has the plugin already, and
     /// cannot say if it has the same options.
-    #[error("{id} is loaded already: use `load` to get it, or unload it first")]
+    #[error("{plugin} is loaded already: use `load` to get it, or unload it first")]
     AlreadyLoaded {
-        /// The version.
-        id: Box<PackageId>,
+        /// The plugin.
+        plugin: String,
+    },
+
+    /// A [`PluginManager`](crate::PluginManager) has the plugin already, for a
+    /// different client type.
+    #[error("{plugin} is loaded already, with a different client type")]
+    OtherClient {
+        /// The plugin.
+        plugin: String,
     },
 
     /// Each version of the package is a pre-release, so there is no latest one.
