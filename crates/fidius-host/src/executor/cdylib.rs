@@ -1078,8 +1078,9 @@ fn pump_stream_handle(
                     break;
                 }
                 STATUS_PANIC => {
+                    let message = wire::deserialize::<String>(&buf[..out_len as usize]);
                     let _ = tx.blocking_send(Err(CallError::Panic(
-                        "plugin panicked in stream next".into(),
+                        message.unwrap_or_else(|_| "unknown panic".into()),
                     )));
                     break;
                 }

@@ -19,6 +19,9 @@ suite = [
     "dep:fidius-core",
     "dep:fidius-host",
     "dep:fidius-test",
+    "dep:flows",
+    "dep:futures",
+    "dep:greeter",
     "dep:http",
     "dep:marked",
     "dep:order",
@@ -28,6 +31,7 @@ suite = [
     "dep:tar",
     "dep:tempfile",
     "dep:tokio",
+    "dep:worker",
 ]
 
 # The interface macro makes a typed client for a crate with this feature.
@@ -37,10 +41,13 @@ host = []
 bzip2 = { workspace = true, optional = true }
 cucumber = { version = "0.23", optional = true }
 ed25519-dalek = { workspace = true, optional = true }
+flows = { path = "../../tests/bdd/flows", features = ["host"], optional = true }
+futures = { workspace = true, optional = true }
+greeter = { path = "../../tests/bdd/greeter", features = ["host"], optional = true }
 explorer = { path = "../../tests/bdd/explorer", features = ["host"], optional = true }
 fidius = { path = "../fidius", features = ["host", "async"], optional = true }
 fidius-core = { path = "../fidius-core", optional = true }
-fidius-host = { path = "../fidius-host", features = ["async", "python", "wasm"], optional = true }
+fidius-host = { path = "../fidius-host", features = ["async", "python", "streaming", "wasi-p3", "wasm"], optional = true }
 fidius-test = { path = "../fidius-test", optional = true }
 http = { version = "1", optional = true }
 marked = { path = "../../tests/bdd/marked", features = ["host"], optional = true }
@@ -51,6 +58,8 @@ serde = { workspace = true, optional = true }
 tar = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros", "time"], optional = true }
+
+worker = { path = "../../tests/bdd/worker", features = ["host", "wasm"], optional = true }
 
 [[test]]
 name = "bdd"

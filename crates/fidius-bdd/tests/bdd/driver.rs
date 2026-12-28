@@ -59,6 +59,14 @@ macro_rules! interface {
 pub(crate) use interface;
 
 impl Plugin {
+    /// WASI 0.3 for the plugin with async methods.
+    fn wasm_target(&self) -> &'static str {
+        match self.krate {
+            "worker" => "wasm32-wasip3",
+            _ => "wasm32-wasip2",
+        }
+    }
+
     /// The name of its package and of its Python module.
     pub fn name(&self) -> &'static str {
         self.feature.unwrap_or(self.krate)
@@ -97,6 +105,23 @@ pub fn load_from(
     }
 }
 
+/// Load the plugin with a configuration.
+pub fn load_configured<C: serde::Serialize>(
+    plugin: &Plugin,
+    interface: Interface,
+    runtime: Runtime,
+    config: &C,
+) -> Result<PluginHandle, LoadError> {
+    let folder = tempfile::tempdir().unwrap();
+    put(plugin, runtime, folder.path());
+    let host = PluginHost::builder().search_path(folder.path()).build()?;
+    match runtime {
+        Runtime::Native => PluginHandle::configure_from_loaded(host.load(plugin.native)?, config),
+        Runtime::Python => host.load_python_configured(plugin.name(), interface.python, config),
+        Runtime::Wasm => host.load_wasm_configured(plugin.name(), interface.wasm, config),
+    }
+}
+
 /// Put the plugin in a folder of a host. Gives its library, or its package.
 pub fn put(plugin: &Plugin, runtime: Runtime, folder: &Path) -> PathBuf {
     match runtime {
@@ -110,7 +135,7 @@ pub fn put(plugin: &Plugin, runtime: Runtime, folder: &Path) -> PathBuf {
         Runtime::Wasm => {
             let section = "[wasm]\ncomponent = \"plugin.wasm\"\n";
             let package = package(folder, plugin.name(), "wasm", section);
-            let component = build(plugin, Some("wasm32-wasip2"));
+            let component = build(plugin, Some(plugin.wasm_target()));
             std::fs::copy(component, package.join("plugin.wasm")).unwrap();
             package
         }

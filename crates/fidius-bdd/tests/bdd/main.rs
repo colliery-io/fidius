@@ -17,6 +17,7 @@
 mod calling;
 mod driver;
 mod evolving;
+mod flows;
 mod limits;
 mod packages;
 mod trust;
@@ -45,6 +46,7 @@ pub struct Host {
     pub trust: trust::State,
     pub packages: packages::State,
     pub limits: limits::State,
+    pub flows: flows::State,
 }
 
 impl Host {
@@ -56,6 +58,7 @@ impl Host {
             trust: trust::State::default(),
             packages: packages::State::default(),
             limits: limits::State::default(),
+            flows: flows::State::default(),
         }
     }
 }
