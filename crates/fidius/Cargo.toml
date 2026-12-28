@@ -26,8 +26,16 @@ streaming = ["host", "fidius-host/streaming"]
 # executor and re-exports the WASM egress contract (`EgressPolicy`/`EgressDenied`)
 # so host consumers can name them through the facade. Implies `host`.
 wasm = ["host", "fidius-host/wasm"]
+# The plugin catalog (`fidius::catalog`), with the backend in local folders:
+# publish, store and load plugins from authors.
+catalog = ["host", "dep:fidius-catalog"]
+# The catalog in Postgres. Needs libpq.
+catalog-postgres = ["catalog", "fidius-catalog/postgres"]
+# The catalog in S3, Google Cloud Storage, Azure or another object store.
+catalog-object-store = ["catalog", "fidius-catalog/object-store"]
 
 [dependencies]
 fidius-core = { path = "../fidius-core", version = "0.6.1" }
 fidius-macro = { path = "../fidius-macro", version = "0.6.1" }
 fidius-host = { path = "../fidius-host", version = "0.6.1", optional = true }
+fidius-catalog = { path = "../fidius-catalog", version = "0.6.1", optional = true }

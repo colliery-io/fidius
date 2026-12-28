@@ -2,7 +2,7 @@
 # Each example is a self-contained host program: it defines an interface + an
 # in-process plugin and drives it through the PluginHost/PluginHandle API.
 # `09_async_calls` builds a separate plugin crate (`async-plugin/`) instead, and
-# `10_load_a_library` builds `tests/test-plugin-smoke`.
+# `10_load_a_library` and `11_catalog` build `tests/test-plugin-smoke`.
 [package]
 name = "fidius-examples"
 version = "0.5.0"
@@ -17,6 +17,8 @@ host = []
 # The WASM half of `09_async_calls`: load a WASI 0.3 component. Needs Rust
 # 1.100 or later and the `wasm32-wasip3` target.
 wasi-p3 = ["fidius/wasm", "dep:fidius-host", "fidius-host?/wasi-p3"]
+# `11_catalog`: the plugin catalog on local folders.
+catalog = ["fidius/catalog"]
 
 [dependencies]
 fidius = { path = "../crates/fidius", features = ["streaming", "async"] }
@@ -27,5 +29,10 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 futures = "0.3"
 
 [dev-dependencies]
-# The interface and the typed client of `10_load_a_library`.
+# The interface and the typed clients of `10_load_a_library` and `11_catalog`.
 test-plugin-smoke = { path = "../tests/test-plugin-smoke", features = ["host"] }
+tempfile = "3"
+
+[[example]]
+name = "11_catalog"
+required-features = ["catalog"]

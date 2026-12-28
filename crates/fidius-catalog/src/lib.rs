@@ -68,6 +68,9 @@ pub use storage::{BlobStore, CatalogIndex, Published};
 pub use trust::Signer;
 pub use versioning::{Scheme, Versioning};
 
+/// The runtime of a package, in a [`ListFilter`] and of an [`Entry`].
+pub use fidius_core::package::PackageRuntime;
+
 /// The key types of `ed25519-dalek` 2, in the keys of a catalog and as a
 /// [`Signer`].
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
