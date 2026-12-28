@@ -192,6 +192,14 @@ async fn publishes_a_folder_and_fetches_it() {
     let source = std::fs::read(fetched.dir.join("src/lib.rs")).unwrap();
     assert_eq!(source, b"code");
     assert!(!fetched.dir.join("target").exists());
+
+    // A second fetch does not touch what the builder did.
+    write(&fetched.dir, "target/debug/lib.so", "built");
+    let e = catalog.fetch("blur", "1.2.0", &dest).await.unwrap_err();
+    assert!(e.to_string().contains("blur-1.2.0"), "{e}");
+    assert!(fetched.dir.join("target/debug/lib.so").exists());
+    let items = std::fs::read_dir(&dest).unwrap().count();
+    assert_eq!(items, 1, "no temporary folder is left");
 }
 
 #[tokio::test]
@@ -556,6 +564,80 @@ async fn a_fetch_refuses_what_the_author_did_not_sign() {
     let e = f.catalog().fetch("blur", "1.2.0", &dest).await.unwrap_err();
     assert!(matches!(e, CatalogError::SignatureMissing { .. }), "{e}");
     assert!(all_files(&dest).is_empty(), "no source is left");
+}
+
+/// The archive names its folder. A person who can write to the storage must not
+/// choose a folder of the builder with it.
+#[tokio::test]
+async fn a_fetch_does_not_touch_the_folder_that_the_archive_names() {
+    let f = Fixture::new();
+    let (tmp, dir) = (tempfile::TempDir::new().unwrap(), package("rust"));
+    let path = tmp.path().join("evil.fid");
+    let file = std::fs::File::create(&path).unwrap();
+    let encoder = bzip2::write::BzEncoder::new(file, bzip2::Compression::best());
+    let mut tar = tar::Builder::new(encoder);
+    tar.append_dir_all("precious", dir.path()).unwrap();
+    tar.into_inner().unwrap().finish().unwrap();
+    let evil = f.settings().allow_unsigned().build().unwrap();
+    let archive = std::fs::read(path).unwrap();
+    evil.publish_archive::<Any>(archive.into()).await.unwrap();
+
+    let dest = f.tmp.path().join("source");
+    write(&dest, "precious/work.rs", "mine");
+    f.catalog().fetch("blur", "1.2.0", &dest).await.unwrap_err();
+    let fetched = evil.fetch("blur", "1.2.0", &dest).await.unwrap();
+    assert_eq!(fetched.dir, dest.join("blur-1.2.0"));
+    let mine = std::fs::read(dest.join("precious/work.rs")).unwrap();
+    assert_eq!(mine, b"mine");
+}
+
+/// The index says that the package is a different one, with a good signature.
+#[tokio::test]
+async fn a_fetch_refuses_a_package_that_the_index_does_not_name() {
+    let f = Fixture::new();
+    let catalog = f.catalog();
+    let dir = package("rust");
+    let author = author();
+    let publish = || catalog.publish_folder::<Any>(dir.path(), Some(&author as &dyn Signer));
+    let first = publish().await.unwrap().digest;
+    let index = f.tmp.path().join("index/ns/blur.json");
+    let json = std::fs::read_to_string(&index).unwrap();
+    let json = json.replace(&first.to_string(), &Digest::of(b"other").to_string());
+    std::fs::write(&index, json).unwrap();
+    let dest = f.tmp.path().join("source");
+    let e = catalog.fetch("blur", "1.2.0", &dest).await.unwrap_err();
+    assert!(matches!(e, CatalogError::Mismatch { .. }), "{e}");
+}
+
+/// The bytes of a version that is there are lost. The same archive puts them
+/// back, and a different archive cannot: it must not say that all is well.
+#[tokio::test]
+async fn a_second_publish_repairs_lost_bytes_or_fails() {
+    let f = Fixture::new();
+    let catalog = f.catalog();
+    let dir = package("rust");
+    let archive = signed_archive(dir.path(), &author());
+    let publish = |archive: &Bytes| catalog.publish_archive::<Any>(archive.clone());
+    publish(&archive).await.unwrap();
+    let digest = Digest::of(&archive);
+    f.blobs().delete(&digest).await.unwrap();
+    let again = publish(&archive).await.unwrap();
+    assert_eq!(again.published, Published::Existing);
+    assert_eq!(f.blobs().get(&digest).await.unwrap(), archive);
+
+    // The same files with a different time.
+    let file = std::fs::File::open(dir.path().join("src/lib.rs")).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    let other = pack(dir.path());
+    assert_ne!(other, archive);
+    let again = publish(&other).await.unwrap();
+    assert_eq!(again.published, Published::Existing);
+    f.blobs().delete(&digest).await.unwrap();
+    let e = publish(&other).await.unwrap_err();
+    assert!(
+        matches!(e, CatalogError::BlobNotFound(lost) if lost == digest),
+        "{e}"
+    );
 }
 
 /// A store and an index that fail or lose bytes at one step.

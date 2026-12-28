@@ -29,15 +29,15 @@ use serde::de::DeserializeOwned;
 
 use crate::files::{blocking, failed};
 use crate::trust::{
-    sign, BuildStatement, ExpectedBuild, SignedBuild, BUILD_FORMAT, PACKAGE_SIGNATURE,
+    require, sign, BuildStatement, ExpectedBuild, SignedBuild, BUILD_FORMAT, PACKAGE_SIGNATURE,
 };
 use crate::{
     BlobRef, Build, Catalog, CatalogError, Digest, Entry, Manifest, Name, PackageId, Published,
     Signer,
 };
 
-/// How many times a publish stores bytes that a prune takes away.
-const STORES: usize = 3;
+/// How many times to store bytes again that a prune took away.
+const REPEATS: usize = 3;
 
 /// What a publish did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +75,9 @@ pub struct NewBuild {
     pub abi_version: u32,
 }
 
+/// Bytes and their digest.
+type Blob = (Digest, Bytes);
+
 /// A package that is unpacked and verified.
 struct Checked {
     archive: Bytes,
@@ -111,9 +114,16 @@ impl Catalog {
         // Before the copy, so that a wrong manifest fails at once.
         let (work, copy) = blocking(move || {
             load_manifest::<M>(&dir).map_err(CatalogError::Package)?;
-            let work = temporary_dir()?;
+            let work = temporary_dir(None)?;
             let copy = work.path().join("package");
             copy_package(&dir, &copy, keep_signature)?;
+            // Not a mix of two states, for example of two branches.
+            let digest = |dir: &Path| {
+                let digest = package_digest(dir).map_err(CatalogError::Package)?;
+                Ok::<_, CatalogError>(Digest::from_bytes(digest))
+            };
+            let what = || format!("the folder {} changed during the copy: it", dir.display());
+            require(what, "digest", &digest(&copy)?, &digest(&dir)?)?;
             prepare_package(&copy).map_err(CatalogError::Package)?;
             Ok((work, copy))
         })
@@ -136,7 +146,12 @@ impl Catalog {
     }
 
     /// Publish a packed package (`fidius package pack`), which its author
-    /// signed. The rules are those of [`Self::publish_folder`].
+    /// signed. The catalog stores it as it is: it adds no dependencies, and
+    /// refuses each thing that a signature cannot cover, also a folder `target`
+    /// or `.git` and an empty folder.
+    ///
+    /// A version that is there and the version rules: as in
+    /// [`Self::publish_folder`].
     ///
     /// Nothing is stored when the archive is not valid: a path outside the
     /// archive, a link, too many files or too many bytes, a signature that does
@@ -149,48 +164,12 @@ impl Catalog {
         let Checked { archive, entry } =
             blocking(move || catalog.check_archive::<M>(archive)).await?;
 
-        // Before the store, so that a refused version leaves no bytes.
-        let existing = match self.resolve(&entry.id).await {
-            Ok(existing) => Some(existing),
+        let published = match self.resolve(&entry.id).await {
+            Ok(existing) => self.same_version(&existing, &entry, archive).await?,
             Err(CatalogError::PackageNotFound { .. } | CatalogError::VersionNotFound { .. }) => {
-                None
+                self.new_version(&entry, archive).await?
             }
             Err(e) => return Err(e),
-        };
-        let published = match existing {
-            Some(existing) if existing.digest != entry.digest => {
-                return Err(CatalogError::VersionExists {
-                    id: Box::new(entry.id),
-                    published: existing.digest,
-                    offered: entry.digest,
-                });
-            }
-            Some(existing) => {
-                // The same files in a different archive: the first one stays.
-                if existing.archive == entry.archive {
-                    self.keep(&[&archive]).await?;
-                }
-                Published::Existing
-            }
-            None => {
-                // The index checks this again, in the step that adds the entry,
-                // and with the removed versions.
-                let id = &entry.id;
-                let package = self.index.package(&id.namespace, &id.name).await?;
-                let versions = package.versions.iter();
-                let versions = versions.filter_map(|listed| listed.version.as_deref());
-                package.versioning.check_new(id, versions, [])?;
-                // The bytes first: an entry must not name bytes that are not
-                // there.
-                self.blobs
-                    .put(&entry.archive.digest, archive.clone())
-                    .await?;
-                let published = self.index.publish(&entry).await?;
-                if published == Published::New {
-                    self.keep(&[&archive]).await?;
-                }
-                published
-            }
         };
         Ok(Publication {
             id: entry.id,
@@ -199,9 +178,60 @@ impl Catalog {
         })
     }
 
-    /// Fetch the source of a version, verify it, and unpack it into a new
-    /// folder in `dest`. A builder compiles this folder: the signature of the
-    /// author is checked first.
+    async fn new_version(&self, entry: &Entry, archive: Bytes) -> Result<Published, CatalogError> {
+        // Before the store, so that a refused version leaves no bytes. The
+        // index checks this again, in the step that adds the entry, and with the
+        // removed versions.
+        let id = &entry.id;
+        let package = self.index.package(&id.namespace, &id.name).await?;
+        let versions = package.versions.iter();
+        let versions = versions.filter_map(|listed| listed.version.as_deref());
+        package.versioning.check_new(id, versions, [])?;
+
+        // The bytes first: an entry must not name bytes that are not there.
+        let digest = entry.archive.digest;
+        self.blobs.put(&digest, archive.clone()).await?;
+        match self.index.publish(entry).await? {
+            Published::New => {
+                self.keep(&[(digest, archive)]).await?;
+                Ok(Published::New)
+            }
+            // A different client was faster.
+            Published::Existing => {
+                let existing = self.resolve(id).await?;
+                self.same_version(&existing, entry, archive).await
+            }
+        }
+    }
+
+    /// The version exists. Its entry stays, also when `entry` has the same files
+    /// in a different archive.
+    async fn same_version(
+        &self,
+        existing: &Entry,
+        entry: &Entry,
+        archive: Bytes,
+    ) -> Result<Published, CatalogError> {
+        if existing.digest != entry.digest {
+            return Err(CatalogError::VersionExists {
+                id: Box::new(entry.id.clone()),
+                published: existing.digest,
+                offered: entry.digest,
+            });
+        }
+        let stored = existing.archive.digest;
+        if stored == entry.archive.digest {
+            self.keep(&[(stored, archive)]).await?;
+        } else if !self.blobs.contains(&stored).await? {
+            // This archive cannot take its place, and the version does not load.
+            return Err(CatalogError::BlobNotFound(stored));
+        }
+        Ok(Published::Existing)
+    }
+
+    /// Fetch the source of a version for a builder, and verify it. The result
+    /// is the new folder `<name>-<version>` in `dest`. It fails when that folder
+    /// exists, and it leaves nothing there when the package does not verify.
     pub async fn fetch(
         &self,
         package: &str,
@@ -213,11 +243,20 @@ impl Catalog {
         let archive = self.blobs.get(&entry.archive.digest).await?;
         let (catalog, dest) = (self.clone(), dest.into());
         blocking(move || {
-            let dir = unpack(&archive, &dest)?;
-            let (manifest, digest) = catalog.trust.verify_package(&dir, &id).inspect_err(|_| {
-                // Nobody may build it.
-                let _ = fs::remove_dir_all(&dir);
-            })?;
+            fs::create_dir_all(&dest).map_err(failed("make the folder", &dest))?;
+            // The archive names its own folder, and nothing is verified yet. So
+            // it unpacks where nothing else is.
+            let work = temporary_dir(Some(&dest))?;
+            let unpacked = unpack(&archive, work.path())?;
+            let (manifest, digest) = catalog.trust.verify_package(&unpacked, &id)?;
+            require(|| id.to_string(), "digest", &entry.digest, &digest)?;
+            let dir = dest.join(format!("{}-{}", id.name, id.version));
+            if dir.exists() {
+                return Err(failed("make the folder", &dir)(
+                    std::io::ErrorKind::AlreadyExists.into(),
+                ));
+            }
+            fs::rename(&unpacked, &dir).map_err(failed("make the folder", &dir))?;
             Ok(FetchedPackage {
                 dir,
                 manifest,
@@ -243,8 +282,6 @@ impl Catalog {
         signer: Option<&dyn Signer>,
     ) -> Result<(), CatalogError> {
         let id = self.id(package, version)?;
-        // It is text in the index and in the signed file: the rules of a name.
-        let platform = Name::new(&build.platform)?.to_string();
         let entry = self.resolve(&id).await?;
         if entry.runtime() != PackageRuntime::Rust {
             return Err(CatalogError::NoBuilds {
@@ -252,67 +289,12 @@ impl Catalog {
                 runtime: entry.runtime().as_str(),
             });
         }
-        if build.source_digest != entry.digest {
-            return Err(CatalogError::Mismatch {
-                what: format!(
-                    "the build of {id} for {platform}, ABI {}",
-                    build.abi_version
-                ),
-                field: "source digest",
-                expected: entry.digest.to_string(),
-                got: build.source_digest.to_string(),
-            });
-        }
+        let (build, blobs) = self.sign_build(&entry, build, signer).await?;
 
-        let library = build.library;
-        let hashed = library.clone();
-        let library_digest = blocking(move || Ok(Digest::of(&hashed))).await?;
-        let statement = BuildStatement {
-            format: BUILD_FORMAT.to_string(),
-            package: id.name.clone(),
-            version: id.version.clone(),
-            platform: platform.clone(),
-            source_digest: build.source_digest,
-            library_digest,
-            abi_version: build.abi_version,
-        };
-        let signed = SignedBuild::new(&statement, signer).await?;
-        // As a host will check it. The signer can be a service with a different
-        // key, or none can be given.
-        let (catalog, checked, bytes) = (self.clone(), signed.clone(), library.clone());
-        let (target, for_platform) = (id.clone(), platform.clone());
-        blocking(move || {
-            let expected = ExpectedBuild {
-                id: &target,
-                platform: &for_platform,
-                abi_version: build.abi_version,
-            };
-            catalog.trust.verify_build(&checked, &bytes, expected)
-        })
-        .await?;
-
-        let blobs: Vec<&Bytes> = [
-            Some(&library),
-            Some(&signed.json),
-            signed.signature.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        let build = Build {
-            platform,
-            abi_version: build.abi_version,
-            library: BlobRef {
-                digest: library_digest,
-                size: library.len() as u64,
-            },
-            statement: BlobRef::of(&signed.json),
-            signature: signed.signature.as_deref().map(BlobRef::of),
-        };
         // Before the store, so that a refused build leaves no bytes.
         if entry.clone().add_build(&build)? {
-            for bytes in &blobs {
-                self.put(bytes).await?;
+            for (digest, bytes) in &blobs {
+                self.blobs.put(digest, bytes.clone()).await?;
             }
             self.index.add_build(&id, &build).await?;
         }
@@ -325,27 +307,87 @@ impl Catalog {
             .await
     }
 
-    async fn put(&self, bytes: &Bytes) -> Result<Digest, CatalogError> {
-        let hashed = bytes.clone();
-        let digest = blocking(move || Ok(Digest::of(&hashed))).await?;
-        self.blobs.put(&digest, bytes.clone()).await?;
-        Ok(digest)
+    /// Sign a build of `entry`, and verify it as a host will. Gives also the
+    /// bytes to store.
+    async fn sign_build(
+        &self,
+        entry: &Entry,
+        build: NewBuild,
+        signer: Option<&dyn Signer>,
+    ) -> Result<(Build, Vec<Blob>), CatalogError> {
+        let NewBuild {
+            library,
+            source_digest,
+            platform,
+            abi_version,
+        } = build;
+        let id = entry.id.clone();
+        // It is text in the index and in the signed file: the rules of a name.
+        let platform = Name::new(platform)?.to_string();
+        let expected = ExpectedBuild {
+            id: &id,
+            platform: &platform,
+            abi_version,
+        };
+        let what = || expected.to_string();
+        require(what, "source digest", &entry.digest, &source_digest)?;
+
+        let hashed = library.clone();
+        let library_digest = blocking(move || Ok(Digest::of(&hashed))).await?;
+        let statement = BuildStatement {
+            format: BUILD_FORMAT.to_string(),
+            package: id.name.clone(),
+            version: id.version.clone(),
+            platform: platform.clone(),
+            source_digest,
+            library_digest,
+            abi_version,
+        };
+        let signed = SignedBuild::new(&statement, signer).await?;
+        let build = Build {
+            platform: platform.clone(),
+            abi_version,
+            library: BlobRef {
+                digest: library_digest,
+                size: library.len() as u64,
+            },
+            statement: BlobRef::of(&signed.json),
+            signature: signed.signature.as_deref().map(BlobRef::of),
+        };
+        let mut blobs = vec![
+            (library_digest, library.clone()),
+            (build.statement.digest, signed.json.clone()),
+        ];
+        if let (Some(blob), Some(bytes)) = (&build.signature, &signed.signature) {
+            blobs.push((blob.digest, bytes.clone()));
+        }
+        // The signer can be a service with a different key, or none can be
+        // given.
+        let trust = self.trust.clone();
+        blocking(move || {
+            let expected = ExpectedBuild {
+                id: &id,
+                platform: &platform,
+                abi_version,
+            };
+            trust.verify_build(&signed, &library, expected)
+        })
+        .await?;
+        Ok((build, blobs))
     }
 
     /// Make sure that the store has bytes that the index names now. A prune
     /// that read the index before that can have deleted them: not each storage
     /// can check their age and delete them in one step.
-    async fn keep(&self, blobs: &[&Bytes]) -> Result<(), CatalogError> {
-        for bytes in blobs {
-            let hashed = (*bytes).clone();
-            let digest = blocking(move || Ok(Digest::of(&hashed))).await?;
-            let mut stores = 0;
-            while !self.blobs.contains(&digest).await? {
-                if stores == STORES {
-                    return Err(CatalogError::BlobNotFound(digest));
+    async fn keep(&self, blobs: &[Blob]) -> Result<(), CatalogError> {
+        for (digest, bytes) in blobs {
+            let mut repeats = 0;
+            while !self.blobs.contains(digest).await? {
+                if repeats == REPEATS {
+                    return Err(CatalogError::BlobNotFound(*digest));
                 }
-                self.blobs.put(&digest, (*bytes).clone()).await?;
-                stores += 1;
+                self.blobs.put(digest, bytes.clone()).await?;
+                repeats += 1;
             }
         }
         Ok(())
@@ -353,7 +395,7 @@ impl Catalog {
 
     /// Unpack an archive into a folder that goes away, and check all of it.
     fn check_archive<M: DeserializeOwned>(&self, archive: Bytes) -> Result<Checked, CatalogError> {
-        let work = temporary_dir()?;
+        let work = temporary_dir(None)?;
         let dir = unpack(&archive, work.path())?;
         let claimed = load_manifest_untyped(&dir).map_err(CatalogError::Package)?;
         let id = self.id(&claimed.package.name, &claimed.package.version)?;
@@ -365,20 +407,34 @@ impl Catalog {
     }
 }
 
-fn temporary_dir() -> Result<tempfile::TempDir, CatalogError> {
-    tempfile::tempdir().map_err(|e| CatalogError::storage("make a temporary folder", e))
+/// A folder for this user only, in `parent` or in the one of the system. The
+/// source of a package can be private, and nobody may change it before the
+/// signature.
+fn temporary_dir(parent: Option<&Path>) -> Result<tempfile::TempDir, CatalogError> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    match parent {
+        Some(parent) => builder.tempdir_in(parent),
+        None => builder.tempdir(),
+    }
+    .map_err(|e| CatalogError::storage("make a temporary folder", e))
 }
 
-/// Unpack an archive into a new folder in `dest`, with the limits of fidius.
-pub(crate) fn unpack(archive: &[u8], dest: &Path) -> Result<PathBuf, CatalogError> {
+/// Unpack an archive into `dest`, with the limits of fidius. The archive names
+/// the folder, and one of that name is deleted. So `dest` must be empty.
+fn unpack(archive: &[u8], dest: &Path) -> Result<PathBuf, CatalogError> {
     let file = tempfile::NamedTempFile::new()
         .map_err(|e| CatalogError::storage("make a temporary file", e))?;
     fs::write(file.path(), archive).map_err(failed("write", file.path()))?;
     unpack_package(file.path(), dest).map_err(CatalogError::Package)
 }
 
-/// Copy the files of a package. Leaves out what a pack leaves out, and empty
-/// folders.
+/// Copy the files of a package. Leaves out what the digest and a pack leave
+/// out (`refuse_uncovered` in `trust.rs` has the list), and empty folders.
 fn copy_package(from: &Path, to: &Path, keep_signature: bool) -> Result<(), CatalogError> {
     copy_dir(from, from, to, keep_signature)?;
     if !to.join("package.toml").exists() {
