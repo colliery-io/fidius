@@ -114,6 +114,19 @@ impl Cache {
         Ok(())
     }
 
+    /// A folder for work that goes away. Only this user can write to it and to the
+    /// cache around it. A prune deletes what a crash leaves.
+    pub(crate) fn work_dir(&self) -> Result<tempfile::TempDir, CatalogError> {
+        self.make()?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(TEMPORARY);
+        #[cfg(unix)]
+        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        builder
+            .tempdir_in(&self.dir)
+            .map_err(failed("make a folder in", &self.dir))
+    }
+
     /// Use an entry, before its folder is read or made. Waits for a prune of
     /// it to end.
     pub(crate) fn hold(&self, digest: &Digest) -> Result<Hold, CatalogError> {

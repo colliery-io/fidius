@@ -139,7 +139,8 @@ impl Catalog {
     ///
     /// # WASM
     ///
-    /// Each load compiles the component. A precompiled `.cwasm` in the package
+    /// The first load of a component in a process compiles it, and later loads
+    /// make a new instance from the result. A precompiled `.cwasm` in the package
     /// is not used: it is native code that the sandbox does not hold.
     pub async fn load_with<C: TypedClient>(
         &self,

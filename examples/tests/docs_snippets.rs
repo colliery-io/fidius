@@ -44,7 +44,7 @@ const CATALOG: &str = include_str!("../examples/11_catalog.rs");
 
 #[test]
 fn the_catalog_how_to_has_the_code_of_the_example() {
-    for part in ["open", "publish", "load", "versions", "manager"] {
+    for part in ["open", "publish", "build", "load", "versions", "manager"] {
         let snippet = named_snippet(CATALOG, part);
         assert!(
             CATALOG_HOW_TO.contains(&format!("```rust\n{snippet}\n```")),

@@ -264,6 +264,20 @@ pub fn one_plugin() -> (PathBuf, String) {
     (library, info.name)
 }
 
+/// A Rust package with the source of the smoke plugins, for a real build.
+pub fn smoke_source(name: &str) -> tempfile::TempDir {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let smoke = root.join("tests/test-plugin-smoke");
+    let dir = package(name, "1.0.0", "rust", "");
+    let crates = root.join("crates").canonicalize().unwrap();
+    let manifest = std::fs::read_to_string(smoke.join("Cargo.toml")).unwrap();
+    let manifest = manifest.replace("../../crates", crates.to_str().unwrap());
+    std::fs::write(dir.path().join("Cargo.toml"), manifest).unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    std::fs::copy(smoke.join("src/lib.rs"), dir.path().join("src/lib.rs")).unwrap();
+    dir
+}
+
 /// A Python greeter. Each test has its own module: one process has one
 /// interpreter.
 pub fn greeter(name: &str, version: &str, module: &str, mark: &str) -> tempfile::TempDir {

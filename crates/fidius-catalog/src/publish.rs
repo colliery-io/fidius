@@ -14,18 +14,22 @@
 
 //! Publish a package, fetch its source, and add builds to it.
 //!
-//! The catalog does not compile. For a Rust package, a builder fetches the
-//! source, builds it, and gives the library back.
+//! A host does not compile. For a Rust package, a builder does it with
+//! [`Catalog::build`], or in its own way with [`Catalog::fetch`] and
+//! [`Catalog::add_build`].
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
+use fidius_core::descriptor::ABI_VERSION;
 use fidius_core::package::{
     load_manifest, load_manifest_untyped, pack_package, package_digest, prepare_package,
     unpack_package, PackageError, PackageRuntime,
 };
+use fidius_host::loader::load_library;
+use fidius_host::package::build_package_isolated;
 use serde::de::DeserializeOwned;
 
 use crate::files::{blocking, failed};
@@ -84,7 +88,7 @@ impl NewBuild {
             library: library.into(),
             source_digest,
             platform: PLATFORM.to_string(),
-            abi_version: fidius_core::descriptor::ABI_VERSION,
+            abi_version: ABI_VERSION,
         }
     }
 }
@@ -281,6 +285,73 @@ impl Catalog {
         .await
     }
 
+    /// Compile a published version of a Rust package for this platform, and add
+    /// the library to the version. After this, a host with the same platform
+    /// and fidius ABI version can load it. When the version has such a build
+    /// already, it does nothing.
+    ///
+    /// It verifies the author, runs `cargo build --release`, signs with `signer`,
+    /// and stores the library. The key of the signer must be in the builder keys
+    /// of this catalog. It works in a folder in the local cache that goes away.
+    ///
+    /// **This runs code of the author** and of each dependency: build scripts,
+    /// macros, and the start code of the library, which is loaded once as a
+    /// check. The signature says who the author is, not that the code is safe.
+    /// So run it in a CI job or a container, and not on a host in production.
+    /// That code can also read a key in this process: a [`Signer`] for a key in a
+    /// key service keeps the key away from it.
+    ///
+    /// It needs cargo. The plugin must use the fidius ABI version of this
+    /// builder, which is its minor version; a different one fails. With no
+    /// `Cargo.lock` in the package, cargo takes the newest versions that fit.
+    ///
+    /// ```ignore
+    /// catalog.build("blur", "1.2.0", Some(&builder_key)).await?;
+    /// ```
+    pub async fn build(
+        &self,
+        package: &str,
+        version: &str,
+        signer: Option<&dyn Signer>,
+    ) -> Result<(), CatalogError> {
+        let id = self.id(package, version)?;
+        let entry = self.resolve(&id).await?;
+        require_rust(&entry)?;
+        // The same source does not always give the same bytes, and a second
+        // build that is different would fail.
+        if entry.build(PLATFORM, ABI_VERSION).is_some() {
+            return Ok(());
+        }
+        if signer.is_none() && !self.trust.allow_unsigned {
+            return Err(CatalogError::SignatureMissing {
+                what: format!("the build of {id}"),
+            });
+        }
+        // Not in the folder of the system, such as /tmp. Cargo reads settings
+        // from the folders around the package, so other users could choose them.
+        let cache = self.cache.clone();
+        let work = blocking(move || cache.work_dir()).await?;
+        let source = self.fetch(package, version, work.path()).await?;
+        let digest = source.digest;
+        let library = blocking(move || {
+            // Here, because the folder must stay until the end.
+            let _work = work;
+            let path =
+                build_package_isolated(&source.dir, PLATFORM).map_err(CatalogError::Package)?;
+            // As a host will do it: this refuses a different ABI version.
+            let loaded = load_library(&path).map_err(CatalogError::Load)?;
+            if loaded.plugins.is_empty() {
+                let reason = "the library has no plugin".to_string();
+                return Err(CatalogError::Package(PackageError::BuildFailed(reason)));
+            }
+            drop(loaded);
+            fs::read(&path).map_err(failed("read", &path))
+        })
+        .await?;
+        let build = NewBuild::for_this_platform(library, digest);
+        self.add_build(package, version, build, signer).await
+    }
+
     /// Add a build to a published version of a Rust package, signed with
     /// `signer`. With no signer, the catalog needs
     /// [`allow_unsigned`](crate::CatalogBuilder::allow_unsigned).
@@ -298,12 +369,7 @@ impl Catalog {
     ) -> Result<(), CatalogError> {
         let id = self.id(package, version)?;
         let entry = self.resolve(&id).await?;
-        if entry.runtime() != PackageRuntime::Rust {
-            return Err(CatalogError::NoBuilds {
-                id: Box::new(id),
-                runtime: entry.runtime().as_str(),
-            });
-        }
+        require_rust(&entry)?;
         let (build, blobs) = self.sign_build(&entry, build, signer).await?;
 
         // Before the store, so that a refused build leaves no bytes.
@@ -419,6 +485,17 @@ impl Catalog {
         let entry = Entry::new(id.namespace, manifest, digest, BlobRef::of(&archive))?;
         entry.check()?;
         Ok(Checked { archive, entry })
+    }
+}
+
+/// Python and WASM packages have no builds.
+fn require_rust(entry: &Entry) -> Result<(), CatalogError> {
+    match entry.runtime() {
+        PackageRuntime::Rust => Ok(()),
+        runtime => Err(CatalogError::NoBuilds {
+            id: Box::new(entry.id.clone()),
+            runtime: runtime.as_str(),
+        }),
     }
 }
 

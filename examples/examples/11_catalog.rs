@@ -1,18 +1,27 @@
 // Copyright 2026 Colliery, Inc. Licensed under Apache 2.0
-//! The plugin catalog on local folders: an author publishes a package, a
-//! builder adds the compiled library, and a host loads the plugin.
+//! The plugin catalog from end to end, with a Rust plugin and one storage.
 //!
-//! The plugins are those of `tests/test-plugin-smoke`. The example builds the
-//! library with cargo, into `target/example-catalog`. The keys, the store and
-//! the cache are new for each run.
+//! | Who | Does | Has |
+//! |---|---|---|
+//! | The author | publishes the signed source | its own key |
+//! | The builder | compiles it for one platform, and signs the library | its own key, cargo |
+//! | The operator | chooses the active version | |
+//! | The host | loads and calls the plugin | the two public keys |
+//!
+//! Here one process plays all four. In real life they are different machines
+//! that share the storage. The plugin is the crate `examples/catalog-plugin`.
+//! The example publishes it as 1.0.0 and as 1.1.0, and compiles both, so it
+//! takes a while.
 //!
 //! Run: `cargo run -p fidius-examples --features catalog --example 11_catalog`
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use fidius::catalog::{Catalog, SigningKey, VerifyingKey};
+
+// The interface, the same file the plugin builds from.
+include!("../catalog-plugin/src/interface.rs");
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -20,15 +29,23 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 // plugins with the catalog". The test `docs_snippets` checks that they are the
 // same.
 
-fn open(dir: &Path, author_key: VerifyingKey, builder_key: VerifyingKey) -> Result<Catalog> {
+/// `who` has its own cache, as each machine has.
+fn open(
+    dir: &Path,
+    who: &str,
+    author_key: VerifyingKey,
+    builder_key: VerifyingKey,
+) -> Result<Catalog> {
+    let cache = dir.join(format!("cache-of-{who}"));
     // docs: begin open
     use fidius::catalog::{Catalog, FileBlobStore, FileIndex};
 
     let catalog = Catalog::builder()
         .namespace("acme") // the tenant; one fixed name is fine
+        // The storage. For Postgres or an object store, change these two lines.
         .index(FileIndex::new(dir.join("index")))
         .blobs(FileBlobStore::new(dir.join("blobs")))
-        .cache(dir.join("cache")) // on each host, for this user only
+        .cache(cache) // on each machine, for this user only
         .author_keys([author_key]) // who may sign packages
         .builder_keys([builder_key]) // who may sign compiled libraries
         .build()?;
@@ -36,16 +53,9 @@ fn open(dir: &Path, author_key: VerifyingKey, builder_key: VerifyingKey) -> Resu
     Ok(catalog)
 }
 
-async fn publish(
-    catalog: &Catalog,
-    package: &Path,
-    library: &Path,
-    author: SigningKey,
-    builder: SigningKey,
-) -> Result<()> {
+/// The author: signs the source, and publishes it.
+async fn publish(catalog: &Catalog, package: &Path, author: &SigningKey) -> Result<()> {
     // docs: begin publish
-    use fidius::catalog::NewBuild;
-
     // The type of your `[metadata]`: a package that does not match is refused.
     #[derive(serde::Deserialize)]
     struct Metadata {
@@ -53,74 +63,49 @@ async fn publish(
         category: String,
     }
 
-    let published = catalog
-        .publish_folder::<Metadata>(package, Some(&author))
-        .await?;
-
-    // A Rust package also needs a library for each platform.
-    let build = NewBuild::for_this_platform(std::fs::read(library)?, published.digest);
     catalog
-        .add_build("smoke", "1.0.0", build, Some(&builder))
+        .publish_folder::<Metadata>(package, Some(author))
         .await?;
-
-    // Until this, a load that names no version does not give the new one.
-    catalog.activate("smoke", "1.0.0").await?;
     // docs: end publish
     Ok(())
 }
 
-async fn load(catalog: &Catalog) -> Result<(i64, String)> {
-    // docs: begin load
-    use fidius::LoadOptions;
-    use test_plugin_smoke::{CalculatorClient, GreetConfig, GreeterClient};
-
-    // The active version. `package@version::Plugin` names a version, and one
-    // plugin of a package that has several.
-    let calculator: CalculatorClient = catalog.load("smoke::BasicCalculator").await?;
-    let sum = calculator.add_direct(&3, &7)?;
-
-    // With a config. `LoadOptions` also has WASM grants, an egress policy and
-    // host functions.
-    let config = GreetConfig {
-        greeting: "Hello".into(),
-    };
-    let greeter: GreeterClient = catalog
-        .load_with(
-            "smoke@1.0.0::ConfiguredGreeter",
-            LoadOptions::new().config(&config),
-        )
-        .await?;
-    let text = greeter.greet(&"Ada".to_string())?;
-    // docs: end load
-    Ok((sum, text))
-}
-
-async fn manage(catalog: Catalog) -> Result<()> {
-    // docs: begin manager
-    use fidius::catalog::{CatalogManager, PluginManager, Unloaded};
-    use test_plugin_smoke::CalculatorClient;
-
-    let plugins = CatalogManager::new(catalog);
-    let first = plugins
-        .load::<CalculatorClient>("smoke::BasicCalculator")
-        .await?;
-    // The same client, from any part of the host.
-    let second = plugins
-        .load::<CalculatorClient>("smoke::BasicCalculator")
-        .await?;
-    assert!(std::sync::Arc::ptr_eq(&first, &second));
-
-    // The plugin is freed when the last client drops.
-    let unloaded = plugins.unload("smoke::BasicCalculator").await?;
-    assert_eq!(unloaded, Unloaded::Released);
-    // docs: end manager
+/// The builder: compiles the source for its own platform, signs the library, and
+/// adds it to the version.
+async fn build(catalog: &Catalog, version: &str, builder: &SigningKey) -> Result<()> {
+    // docs: begin build
+    catalog.build("text-tools", version, Some(builder)).await?;
+    // docs: end build
     Ok(())
 }
 
-async fn versions(catalog: &Catalog) -> Result<()> {
+/// The host: loads the active version, by name.
+async fn load(catalog: &Catalog) -> Result<[String; 2]> {
+    // docs: begin load
+    use fidius::LoadOptions;
+
+    // The macro makes `TextFilterClient` from your interface. The name is
+    // `package::Plugin`; a package with one plugin needs only `package`.
+    let shout: TextFilterClient = catalog.load("text-tools::Shout").await?;
+    let loud = shout.apply(&"hello".to_string())?;
+
+    // With a config. `LoadOptions` also has WASM grants, an egress policy and
+    // host functions.
+    let config = PrefixConfig {
+        prefix: "> ".into(),
+    };
+    let prefix: TextFilterClient = catalog
+        .load_with("text-tools::Prefix", LoadOptions::new().config(&config))
+        .await?;
+    let quoted = prefix.apply(&"hello".to_string())?;
+    // docs: end load
+    Ok([loud, quoted])
+}
+
+/// The host: the highest version, active or not.
+async fn load_latest(catalog: &Catalog) -> Result<String> {
     // docs: begin versions
     use fidius::catalog::Versioning;
-    use test_plugin_smoke::CalculatorClient;
 
     // Whole numbers in place of semver, and each one higher than the last.
     catalog
@@ -128,38 +113,52 @@ async fn versions(catalog: &Catalog) -> Result<()> {
         .await?;
 
     // The highest version, active or not.
-    let calculator: CalculatorClient = catalog.load_latest("smoke::BasicCalculator").await?;
+    let shout: TextFilterClient = catalog.load_latest("text-tools::Shout").await?;
     // docs: end versions
-    assert_eq!(calculator.add_direct(&3, &7)?, 10);
+    Ok(shout.apply(&"hello".to_string())?)
+}
+
+/// The host: keeps loaded plugins, and unloads them by name.
+async fn manage(catalog: Catalog) -> Result<()> {
+    // docs: begin manager
+    use fidius::catalog::{CatalogManager, PluginManager, Unloaded};
+
+    let plugins = CatalogManager::new(catalog);
+    let first = plugins
+        .load::<TextFilterClient>("text-tools::Shout")
+        .await?;
+    // The same client, from any part of the host.
+    let second = plugins
+        .load::<TextFilterClient>("text-tools::Shout")
+        .await?;
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
+
+    // The plugin is freed when the last client drops.
+    let unloaded = plugins.unload("text-tools").await?;
+    assert_eq!(unloaded, Unloaded::Released);
+    // docs: end manager
     Ok(())
 }
 
-/// Build the plugin library with the cargo that runs this example.
-fn build_library() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let target = root.join("target/example-catalog");
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let status = Command::new(cargo)
-        .args(["build", "--manifest-path"])
-        .arg(root.join("tests/test-plugin-smoke/Cargo.toml"))
-        .arg("--target-dir")
-        .arg(&target)
-        .status()
-        .expect("run cargo build for tests/test-plugin-smoke");
-    assert!(status.success(), "the build of the plugin failed");
-    let (prefix, suffix) = (std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
-    target.join(format!("debug/{prefix}test_plugin_smoke{suffix}"))
-}
-
-/// The folder of the author. A real one also has the source of the plugin.
-fn package(dir: &Path) -> std::io::Result<PathBuf> {
-    let package = dir.join("package");
-    std::fs::create_dir(&package)?;
-    std::fs::write(
-        package.join("package.toml"),
-        "[package]\nname = \"smoke\"\nversion = \"1.0.0\"\ninterface = \"calculator\"\n\
-         interface_version = 1\n\n[metadata]\ncategory = \"math\"\n",
-    )?;
+/// The folder of the author, with this version. In the copy, the dependency on
+/// this repository has a full path.
+fn package(dir: &Path, version: &str) -> std::io::Result<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let plugin = root.join("catalog-plugin");
+    let package = dir.join(format!("text-tools-{version}"));
+    std::fs::create_dir_all(package.join("src"))?;
+    let crates = root.join("../crates").canonicalize()?;
+    for file in [
+        "Cargo.toml",
+        "package.toml",
+        "src/lib.rs",
+        "src/interface.rs",
+    ] {
+        let text = std::fs::read_to_string(plugin.join(file))?
+            .replace("version = \"1.0.0\"", &format!("version = \"{version}\""))
+            .replace("../../crates", &crates.display().to_string());
+        std::fs::write(package.join(file), text)?;
+    }
     Ok(package)
 }
 
@@ -172,16 +171,43 @@ fn new_key() -> std::io::Result<SigningKey> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let (author, builder) = (new_key()?, new_key()?);
-    let catalog = open(dir.path(), author.verifying_key(), builder.verifying_key())?;
-    let package = package(dir.path())?;
-    publish(&catalog, &package, &build_library(), author, builder).await?;
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let (author_key, builder_key) = (new_key()?, new_key()?);
+    let trusted = (author_key.verifying_key(), builder_key.verifying_key());
+    let open = |who| open(dir, who, trusted.0, trusted.1);
+    let (author, builder) = (open("author")?, open("builder")?);
+    let (operator, host) = (open("operator")?, open("host")?);
 
-    let (sum, text) = load(&catalog).await?;
-    println!("3 + 7 = {sum}");
-    println!("{text}");
-    assert_eq!((sum, text.as_str()), (10, "Hello, Ada!"));
-    versions(&catalog).await?;
-    manage(catalog).await
+    for version in ["1.0.0", "1.1.0"] {
+        publish(&author, &package(dir, version)?, &author_key).await?;
+        println!("author:   published the source of text-tools {version}");
+    }
+    operator.activate("text-tools", "1.0.0").await?;
+    println!("operator: 1.0.0 is active");
+    let too_early = load(&host).await.unwrap_err();
+    println!("host:     cannot load yet: {too_early}");
+
+    for version in ["1.0.0", "1.1.0"] {
+        build(&builder, version, &builder_key).await?;
+        println!("builder:  compiled {version} and added the library");
+    }
+
+    let [loud, quoted] = load(&host).await?;
+    println!("host:     active version: {loud}, {quoted}");
+    assert_eq!(loud, "HELLO (version 1.0.0)");
+    assert_eq!(quoted, "> hello");
+    let latest = load_latest(&host).await?;
+    println!("host:     latest version: {latest}");
+    assert_eq!(latest, "HELLO (version 1.1.0)");
+
+    for version in ["1.1.0", "1.0.0"] {
+        operator.activate("text-tools", version).await?;
+        let [loud, _] = load(&host).await?;
+        println!("operator: {version} is active; host: {loud}");
+        assert_eq!(loud, format!("HELLO (version {version})"));
+    }
+    manage(host).await?;
+    println!("host:     loaded, shared and unloaded with the plugin manager");
+    Ok(())
 }

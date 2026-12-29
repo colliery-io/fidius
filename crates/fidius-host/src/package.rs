@@ -141,54 +141,115 @@ pub fn unpack_fid(archive: &Path, dest: &Path) -> Result<PathBuf, PackageError> 
 
 /// Build a package by running `cargo build` inside the package directory.
 ///
-/// Returns the path to the compiled cdylib on success.
+/// Returns the path to the compiled cdylib of the package on success. It can be
+/// outside the directory, when the package is in a workspace or cargo has a
+/// different target directory.
+///
+/// This runs code of the author and of each dependency: build scripts and
+/// macros.
 pub fn build_package(dir: &Path, release: bool) -> Result<PathBuf, PackageError> {
-    let cargo_toml = dir.join("Cargo.toml");
-    if !cargo_toml.exists() {
+    let mut cargo = cargo_in(dir)?;
+    cargo.arg("build");
+    if release {
+        cargo.arg("--release");
+    }
+    run_build(cargo, dir)
+}
+
+/// Build verified source for `target`, in release mode, so that only the
+/// package decides the result. [`build_package`] is for development.
+///
+/// - The output is in the folder `target` of the package, and nowhere else.
+/// - A `Cargo.lock` in the package is used as it is. The build fails when it does
+///   not match `Cargo.toml`.
+/// - It fails when a `Cargo.toml` in a parent folder makes the package a part of
+///   its workspace: that one would choose the versions and the settings.
+/// - `RUSTFLAGS` of the environment has no effect.
+///
+/// Cargo also reads `.cargo/config.toml` in each parent folder. So nobody else
+/// may write to those.
+pub fn build_package_isolated(dir: &Path, target: &str) -> Result<PathBuf, PackageError> {
+    let dir = dir.canonicalize().map_err(PackageError::Io)?;
+    let mut metadata = cargo_in(&dir)?;
+    metadata.args(["metadata", "--no-deps", "--format-version", "1"]);
+    let metadata: serde_json::Value = serde_json::from_slice(&run(metadata)?)
+        .map_err(|e| PackageError::BuildFailed(format!("cargo metadata: {e}")))?;
+    let root = metadata["workspace_root"].as_str().unwrap_or_default();
+    if Path::new(root) != dir {
+        return Err(PackageError::BuildFailed(format!(
+            "{} is a part of the workspace in {root}",
+            dir.display()
+        )));
+    }
+
+    let mut cargo = cargo_in(&dir)?;
+    cargo.args(["build", "--release", "--target", target]);
+    cargo.arg("--target-dir").arg(dir.join("target"));
+    if dir.join("Cargo.lock").exists() {
+        cargo.arg("--locked");
+    }
+    cargo.env_remove("RUSTFLAGS");
+    cargo.env_remove("CARGO_ENCODED_RUSTFLAGS");
+    run_build(cargo, &dir)
+}
+
+/// Cargo with the package as its current folder. It takes the
+/// `.cargo/config.toml` and the `rust-toolchain.toml` from there.
+fn cargo_in(dir: &Path) -> Result<std::process::Command, PackageError> {
+    if !dir.join("Cargo.toml").exists() {
         return Err(PackageError::BuildFailed(format!(
             "Cargo.toml not found in {}",
             dir.display()
         )));
     }
+    let mut cargo = std::process::Command::new("cargo");
+    cargo.current_dir(dir);
+    Ok(cargo)
+}
 
-    let mut cmd = std::process::Command::new("cargo");
-    cmd.arg("build").arg("--manifest-path").arg(&cargo_toml);
-    if release {
-        cmd.arg("--release");
-    }
-
-    let output = cmd.output().map_err(PackageError::Io)?;
-
+/// The stdout of cargo. When it fails, the error has its stderr.
+fn run(mut cargo: std::process::Command) -> Result<Vec<u8>, PackageError> {
+    let output = cargo.output().map_err(PackageError::Io)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(PackageError::BuildFailed(stderr.to_string()));
     }
+    Ok(output.stdout)
+}
 
-    let profile = if release { "release" } else { "debug" };
-    let target_dir = dir.join("target").join(profile);
+fn run_build(mut cargo: std::process::Command, dir: &Path) -> Result<PathBuf, PackageError> {
+    // On stdout, the files that cargo made. The errors stay text, on stderr.
+    cargo.arg("--message-format=json-render-diagnostics");
+    let stdout = run(cargo)?;
+    let manifest = dir.join("Cargo.toml");
+    let manifest = manifest.canonicalize().map_err(PackageError::Io)?;
+    String::from_utf8_lossy(&stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .find_map(|message| cdylib_of(&message, &manifest))
+        .ok_or_else(|| {
+            PackageError::BuildFailed(format!(
+                "the build made no cdylib of {}: set `crate-type = [\"cdylib\"]`",
+                manifest.display()
+            ))
+        })
+}
 
-    // Find the cdylib in the target directory
-    let dylib_ext = if cfg!(target_os = "macos") {
-        "dylib"
-    } else if cfg!(target_os = "windows") {
-        "dll"
-    } else {
-        "so"
-    };
-
-    // Look for any file with the right extension
-    if let Ok(entries) = std::fs::read_dir(&target_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some(dylib_ext) {
-                return Ok(path);
-            }
-        }
+/// The cdylib in a message of cargo, when it is of the package with this
+/// manifest. A dependency can make one too.
+fn cdylib_of(message: &serde_json::Value, manifest: &Path) -> Option<PathBuf> {
+    let of_package = message["reason"] == "compiler-artifact"
+        && Path::new(message["manifest_path"].as_str()?)
+            .canonicalize()
+            .is_ok_and(|path| path == manifest);
+    let kinds = message["target"]["crate_types"].as_array()?;
+    if !of_package || !kinds.iter().any(|kind| kind == "cdylib") {
+        return None;
     }
-
-    Err(PackageError::BuildFailed(format!(
-        "build succeeded but no .{} file found in {}",
-        dylib_ext,
-        target_dir.display()
-    )))
+    let mut files = message["filenames"].as_array()?.iter();
+    files.find_map(|file| {
+        let file = Path::new(file.as_str()?);
+        let dylib = file.extension()? == std::env::consts::DLL_EXTENSION;
+        dylib.then(|| file.to_path_buf())
+    })
 }

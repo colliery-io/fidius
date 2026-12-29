@@ -33,6 +33,7 @@ use std::sync::Arc;
 
 use crate::executor::name_lookup::ip_name_lookup;
 
+mod compiled;
 #[cfg(feature = "wasi-p3")]
 mod p3;
 mod stderr;
@@ -1154,8 +1155,11 @@ impl Drop for CheckedOut<'_> {
 }
 
 impl WasmComponentExecutor {
-    /// Build an executor from raw component bytes (a `.wasm` component). For the
-    /// AOT fast path, prefer [`Self::from_cwasm`].
+    /// Build an executor from raw component bytes (a `.wasm` component).
+    ///
+    /// The first call for a component compiles it. The process keeps the 32
+    /// compiled components that were used last, and a later call with the same
+    /// bytes makes a new instance from one (FIDIUS-T-0259).
     pub fn from_component_bytes(
         bytes: &[u8],
         interface: String,
@@ -1179,7 +1183,7 @@ impl WasmComponentExecutor {
     ) -> Result<Self, CallError> {
         validate_capabilities(&capabilities)?;
         let engine = shared_engine()?;
-        let component = Component::new(&engine, bytes).map_err(|e| CallError::Backend {
+        let component = compiled::compile(&engine, bytes).map_err(|e| CallError::Backend {
             runtime: "wasm".into(),
             message: e.to_string(),
         })?;

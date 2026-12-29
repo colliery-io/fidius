@@ -13,7 +13,9 @@
 // limitations under the License.
 
 //! One way through the catalog for a plugin of each runtime, on each backend:
-//! publish, list, activate, load, call, unload and remove (FIDIUS-T-0237).
+//! publish, build, list, activate, load, call, unload and remove
+//! (FIDIUS-T-0237). The author, the builder and the host share only the storage,
+//! as three machines do.
 //!
 //! Postgres: see the top of `tests/postgres.rs`.
 
@@ -26,7 +28,7 @@ use deadpool_diesel::postgres::{Manager, Pool, Runtime};
 use fidius_catalog::object::{ObjectBlobStore, ObjectIndex};
 use fidius_catalog::postgres::{migrate_postgres, PostgresBlobStore, PostgresIndex};
 use fidius_catalog::{
-    Catalog, CatalogBuilder, CatalogError, CatalogManager, ListFilter, NewBuild, PluginManager,
+    Catalog, CatalogBuilder, CatalogError, CatalogManager, ListFilter, PluginManager,
 };
 use object_store::memory::InMemory;
 use object_store::ObjectStore;
@@ -34,15 +36,18 @@ use support::*;
 use test_plugin_smoke::GreeterClient;
 
 /// `module` is the Python module and its package: a process has one of each name.
-async fn each_runtime(settings: CatalogBuilder, module: &str) {
+async fn each_runtime(settings: impl Fn() -> CatalogBuilder, module: &str) {
     let tmp = tempfile::TempDir::new().unwrap();
-    let catalog = settings
-        .namespace("ns")
-        .cache(tmp.path().join("cache"))
-        .author_keys([author().verifying_key()])
-        .builder_keys([builder().verifying_key()])
-        .build()
-        .unwrap();
+    let machine = |name: &str| {
+        settings()
+            .namespace("ns")
+            .cache(tmp.path().join(name))
+            .author_keys([author().verifying_key()])
+            .builder_keys([builder().verifying_key()])
+            .build()
+            .unwrap()
+    };
+    let (publisher, compiler, catalog) = (machine("author"), machine("builder"), machine("host"));
     let packages = [
         ("native", "::ConfiguredGreeter"),
         (module, ""),
@@ -50,7 +55,7 @@ async fn each_runtime(settings: CatalogBuilder, module: &str) {
     ];
     for (name, _) in packages {
         let dir = match name {
-            "native" => package(name, "1.0.0", "rust", ""),
+            "native" => smoke_source(name),
             "wasm" => {
                 let section = "[wasm]\ncomponent = \"plugin.wasm\"\n";
                 let dir = package(name, "1.0.0", "wasm", section);
@@ -60,17 +65,14 @@ async fn each_runtime(settings: CatalogBuilder, module: &str) {
             }
             _ => greeter(name, "1.0.0", module, ""),
         };
-        let published = catalog
+        publisher
             .publish_folder::<Any>(dir.path(), Some(&author()))
             .await
             .unwrap();
         if name == "native" {
-            let library = std::fs::read(smoke()).unwrap();
-            let build = NewBuild::for_this_platform(library, published.digest);
-            catalog
-                .add_build(name, "1.0.0", build, Some(&builder()))
-                .await
-                .unwrap();
+            let key = builder();
+            let build = compiler.build(name, "1.0.0", Some(&key));
+            build.await.unwrap();
         }
     }
     let list = catalog.list(&ListFilter::default()).await.unwrap();
@@ -107,16 +109,18 @@ async fn each_runtime(settings: CatalogBuilder, module: &str) {
 #[tokio::test]
 async fn files() {
     let f = Fixture::new();
-    let settings = Catalog::builder().index(f.index()).blobs(f.blobs());
+    let settings = || Catalog::builder().index(f.index()).blobs(f.blobs());
     each_runtime(settings, "python_files").await;
 }
 
 #[tokio::test]
 async fn object_store_in_memory() {
     let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
-    let settings = Catalog::builder()
-        .index(ObjectIndex::new(store.clone(), "plugins"))
-        .blobs(ObjectBlobStore::new(store, "plugins"));
+    let settings = || {
+        Catalog::builder()
+            .index(ObjectIndex::new(store.clone(), "plugins"))
+            .blobs(ObjectBlobStore::new(store.clone(), "plugins"))
+    };
     each_runtime(settings, "python_object").await;
 }
 
@@ -129,8 +133,10 @@ async fn postgres() {
     let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let schema = format!("python_runtime_{:x}", time.as_nanos());
     migrate_postgres(&pool, &schema).await.unwrap();
-    let settings = Catalog::builder()
-        .index(PostgresIndex::new(pool.clone(), &schema).unwrap())
-        .blobs(PostgresBlobStore::new(pool, &schema).unwrap());
+    let settings = || {
+        Catalog::builder()
+            .index(PostgresIndex::new(pool.clone(), &schema).unwrap())
+            .blobs(PostgresBlobStore::new(pool.clone(), &schema).unwrap())
+    };
     each_runtime(settings, "python_postgres").await;
 }
