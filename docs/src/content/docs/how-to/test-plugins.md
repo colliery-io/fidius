@@ -27,7 +27,7 @@ All helpers are `pub` in `fidius-test`. Add it under `[dev-dependencies]`:
 
 ```toml
 [dev-dependencies]
-fidius-test = "0.6"
+fidius-test = "0.7"
 ```
 
 The `fidius init-plugin` and `fidius init-host` scaffolds add this automatically.
@@ -81,7 +81,7 @@ fidius = { version = "..." }
 
 [dev-dependencies]
 my-plugin-api = { path = "...", features = ["host"] }   # tests: host feature on
-fidius-test = "0.6"
+fidius-test = "0.7"
 ```
 
 Cargo unifies features per target, so the cdylib build does not pull

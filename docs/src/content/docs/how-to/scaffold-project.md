@@ -43,7 +43,7 @@ edition = "2021"
 host = ["fidius/host"]
 
 [dependencies]
-fidius = "0.6"
+fidius = "0.7"
 ```
 
 The `fidius` dependency version is resolved automatically (see
@@ -93,7 +93,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 my-api = { path = "/path/to/my-api" }
-fidius = "0.6"
+fidius = "0.7"
 
 [dev-dependencies]
 # Re-declare the interface with the `host` feature enabled so the generated
@@ -101,11 +101,11 @@ fidius = "0.6"
 # uses the non-dev dep above, so libloading stays out of the plugin.
 my-api = { path = "/path/to/my-api", features = ["host"] }
 # Fidius testing helpers (dylib_fixture, signing fixtures).
-fidius-test = "0.6"
+fidius-test = "0.7"
 ```
 
 The path of the interface crate is absolute. A version from crates.io is written
-in full, for example `0.6.1`.
+in full, for example `0.7.0`.
 
 The `cdylib` crate type gives the library that a host loads. The `rlib` crate type
 lets the tests link the plugin.

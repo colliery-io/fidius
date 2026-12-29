@@ -23,7 +23,7 @@ Not:
 ```toml
 [dependencies]
 cloacina-plugin = "1.0"
-fidius = "0.6"  # implementation detail leak
+fidius = "0.7"  # implementation detail leak
 ```
 
 ## Step 1: Create the interface crate

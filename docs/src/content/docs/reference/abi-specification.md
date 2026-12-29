@@ -25,7 +25,7 @@ The first 8 bytes of every `PluginRegistry`. Used by the host to verify the regi
 | Constant | Value | Description |
 |----------|-------|-------------|
 | `REGISTRY_VERSION` | `1` | Layout version of the `PluginRegistry` struct. |
-| `ABI_VERSION` | `600` (at fidius-core 0.6.x) | Layout version of the `PluginDescriptor` struct. |
+| `ABI_VERSION` | `700` (at fidius-core 0.7.x) | Layout version of the `PluginDescriptor` struct. |
 
 Both are `u32`. The host rejects registries or descriptors with mismatched versions.
 
@@ -61,7 +61,7 @@ Each `PluginRegistry` is constructed once per dylib by `build_registry()` and ca
 | Offset | Size | Field | Type | Description |
 |--------|------|-------|------|-------------|
 | 0 | 4 | `descriptor_size` | `u32` | Size in bytes of this descriptor struct at plugin build time. Host reads this FIRST to detect fields added in later minor versions. See [ADR-0002]. |
-| 4 | 4 | `abi_version` | `u32` | Must equal `ABI_VERSION` (`600` for fidius-core 0.6.x). |
+| 4 | 4 | `abi_version` | `u32` | Must equal `ABI_VERSION` (`700` for fidius-core 0.7.x). |
 | 8 | 8 | `interface_name` | `*const c_char` | Null-terminated UTF-8 C string. Interface trait name. |
 | 16 | 8 | `interface_hash` | `u64` | FNV-1a hash of required method signatures. |
 | 24 | 4 | `interface_version` | `u32` | User-specified version from `#[plugin_interface(version = N)]`. |
@@ -84,15 +84,15 @@ Each `PluginRegistry` is constructed once per dylib by `build_registry()` and ca
 | 128 | 4 | `async_method_count` | `u32` | Number of entries in `async_methods`. Zero when null. |
 | 132 | 4 | _(padding)_ | | Alignment padding before pointer. |
 | 136 | 8 | `async_drop` | `Option<unsafe extern "C" fn(*mut c_void)>` | The host's last use of an async call handle. Cancels the call if it still runs. `None` when the interface has no async method. Added after 0.5.10. |
-| 144 | 8 | `method_ids` | `*const u64` | Array of `method_count` identifiers, one for each vtable slot: the FNV-1a hash of the signature string of the method, optional or not. Added after 0.6.1. |
+| 144 | 8 | `method_ids` | `*const u64` | Array of `method_count` identifiers, one for each vtable slot: the FNV-1a hash of the signature string of the method, optional or not. Added in 0.7.0. |
 
 ### Additive layout evolution
 
 Fields added in later releases appear at offsets >= the current `descriptor_size`. Plugins built against an older release report a smaller `descriptor_size`, and host reads for newer fields must check `descriptor_size` before trusting the offset. See [ADR-0002] for the full discipline.
 
-The three async fields (`async_methods`, `async_method_count`, `async_drop`) are such fields. They grew the descriptor from 120 to 144 bytes. They shipped in fidius 0.6.0, a minor release, so `ABI_VERSION` also moved from 500 to 600 and a 0.5.x plugin does not load. Within the 0.6 line, read the fields only through `async_methods()` and `async_drop_fn()`, which check `descriptor_size`, so a later minor release can add fields after them.
+The three async fields (`async_methods`, `async_method_count`, `async_drop`) are such fields. They grew the descriptor from 120 to 144 bytes. They shipped in fidius 0.6.0, a minor release, so `ABI_VERSION` also moved from 500 to 600 and a 0.5.x plugin does not load. Read the fields only through `async_methods()` and `async_drop_fn()`, which check `descriptor_size`, so a later minor release can add fields after them.
 
-`method_ids` is also such a field. It grew the descriptor from 144 to 152 bytes. Read it only through `method_ids()`. A plugin from fidius 0.6.1 has none. See [Interface evolution](../../explanation/interface-evolution/) for its use.
+`method_ids` is also such a field. It grew the descriptor from 144 to 152 bytes. It shipped in fidius 0.7.0, so `ABI_VERSION` also moved from 600 to 700 and a 0.6.x plugin does not load. Read it only through `method_ids()`, which checks `descriptor_size`. See [Interface evolution](../../explanation/interface-evolution/) for its use.
 
 ### PluginDescriptor Helper Methods
 

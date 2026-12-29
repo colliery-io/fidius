@@ -60,8 +60,8 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-fidius-guest = "0.6"
-fidius-macro = "0.6"
+fidius-guest = "0.7"
+fidius-macro = "0.7"
 wit-bindgen = "0.44"
 
 # Keep the component small.
@@ -278,7 +278,7 @@ fn main() {
 ```toml
 # Cargo.toml
 [build-dependencies]
-fidius-build = "0.6"
+fidius-build = "0.7"
 ```
 
 On `cargo build`, `emit_wit()` parses your `src/lib.rs`, regenerates

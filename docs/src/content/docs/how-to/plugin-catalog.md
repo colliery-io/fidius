@@ -34,7 +34,7 @@ cargo run -p fidius-examples --features catalog --example 11_catalog
 ## Turn it on
 
 ```toml
-fidius = { version = "0.6", features = ["catalog"] }
+fidius = { version = "0.7", features = ["catalog"] }
 ```
 
 | Feature | Gives |

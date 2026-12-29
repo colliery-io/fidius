@@ -2,7 +2,28 @@
 
 # Changelog
 
-## Unreleased
+## 0.7.0 — the plugin catalog, and a host refuses a plugin that it cannot call safely
+
+A native plugin could run the wrong method, or end the host process, with no
+error. This release closes the known cases (FIDIUS-T-0240, FIDIUS-T-0242,
+FIDIUS-T-0243). It also fixes signed packages and optional methods.
+
+New: the plugin catalog (COLLIERY-I-0738). A host publishes, stores, verifies and
+loads plugins from authors, with one call for native, Python and WASM plugins. It is
+off by default: turn on the feature `catalog` of `fidius`. See
+[Publish and Load Plugins with the Catalog](docs/src/content/docs/how-to/plugin-catalog.md)
+and [The Trust Model of the Catalog](docs/src/content/docs/explanation/catalog-trust.md).
+
+To upgrade:
+
+1. Build each native (cdylib) plugin again with fidius 0.7. A 0.7 host refuses
+   the old ones.
+2. Add a `?` after `PluginHandle::from_loaded(..)` and
+   `<Trait>Client::from_handle(..)`.
+3. Delete each call of `load_policy`.
+4. Give the entry module of each Python package its own name, and start the host
+   again to load a new version of one. Generate a stub from `fidius python-stub`
+   again when the host refused it.
 
 ### Removed
 
@@ -20,33 +41,16 @@
 - `PluginHandle::from_loaded` gives a `Result<Self, LoadError>` (FIDIUS-T-0242).
   Add a `?`. `CdylibExecutor::from_loaded` and `from_loaded_with_config` do too.
 - `LoadError` has three new variants, `InterfaceNameMismatch`, `MethodMoved` and
-  `ConfigRefused`. A `match` with no `_` arm needs them.
+  `ConfigRefused`. A `match` with no `_` arm needs them. `PythonLoadError` has one,
+  `ModuleFromElsewhere`.
 
-### Added
+### Added: the plugin catalog
 
-- The `fidius` facade exports `WitType` (FIDIUS-T-0252). A WASM plugin with its
-  own types needs no direct dependency on `fidius-macro`.
-- `LoadedPlugin::method_metadata` and `trait_metadata` (FIDIUS-T-0242). They need
-  no instance, so they also work for a plugin that needs a config.
-- A native or WASM plugin can leave out an `#[optional]` method of the interface
-  that it builds against (FIDIUS-T-0240). It did not compile before.
-- `client_stream` in `fidius-core` and in the `fidius` facade, for WASM builds
-  (FIDIUS-T-0241). A WASM plugin on the facade can now have a method with a
-  `Stream` argument. It did not compile before.
-- The `fidius` facade exports `TlsRoots` and `TlsRootsError` (feature `wasm`),
-  and `PluginLibrary` and the modules `package` and `signing` (feature `host`)
-  (FIDIUS-T-0239). A host needs no direct dependency on `fidius-host` for them.
-  `fidius_host::package` exports `PackageError` and `PackageManifest`.
-- `PluginHost::load_path` loads one plugin from an exact path, on any runtime,
-  with `LoadOptions`: config, WASM grants, egress policy and host functions
-  (FIDIUS-T-0228). It does not verify signatures: the caller does. Also new:
-  `PluginInterface`, `HostFunctions` and the generated
-  `<Trait>Binding::functions`.
-- The trait `TypedClient` (FIDIUS-T-0229). `#[plugin_interface]` implements it
-  for each generated client. It gives the interface of the client, and makes
-  the client from a `PluginHandle`.
-- The crate `fidius-catalog`, the first part of the plugin catalog
-  (FIDIUS-T-0230): names, entries, the storage traits `CatalogIndex` and
+- The features `catalog`, `catalog-postgres` and `catalog-object-store` of the
+  `fidius` facade, off by default (FIDIUS-T-0237): the catalog is in
+  `fidius::catalog`. The docs have a how-to page and a page about its trust model,
+  and `examples/11_catalog` shows it.
+- The crate `fidius-catalog` (FIDIUS-T-0230): names, entries, the storage traits `CatalogIndex` and
   `BlobStore`, a backend in local folders, and a test suite for a backend that
   a host writes (feature `testing`).
 - `fidius_catalog::Catalog` lists the plugins of a namespace, changes the active
@@ -80,10 +84,30 @@
 - The trait `PluginManager` and its implementation `CatalogManager`
   (FIDIUS-T-0258): load, load the latest and unload plugins by name. The parts of
   a host share one client of a plugin.
-- The features `catalog`, `catalog-postgres` and `catalog-object-store` of the
-  `fidius` facade, off by default (FIDIUS-T-0237): the catalog is in
-  `fidius::catalog`. The docs have a how-to page and a page about its trust model,
-  and `examples/11_catalog` shows it.
+
+### Added
+
+- The `fidius` facade exports `WitType` (FIDIUS-T-0252). A WASM plugin with its
+  own types needs no direct dependency on `fidius-macro`.
+- `LoadedPlugin::method_metadata` and `trait_metadata` (FIDIUS-T-0242). They need
+  no instance, so they also work for a plugin that needs a config.
+- A native or WASM plugin can leave out an `#[optional]` method of the interface
+  that it builds against (FIDIUS-T-0240). It did not compile before.
+- `client_stream` in `fidius-core` and in the `fidius` facade, for WASM builds
+  (FIDIUS-T-0241). A WASM plugin on the facade can now have a method with a
+  `Stream` argument. It did not compile before.
+- The `fidius` facade exports `TlsRoots` and `TlsRootsError` (feature `wasm`),
+  and `PluginLibrary` and the modules `package` and `signing` (feature `host`)
+  (FIDIUS-T-0239). A host needs no direct dependency on `fidius-host` for them.
+  `fidius_host::package` exports `PackageError` and `PackageManifest`.
+- `PluginHost::load_path` loads one plugin from an exact path, on any runtime,
+  with `LoadOptions`: config, WASM grants, egress policy and host functions
+  (FIDIUS-T-0228). It does not verify signatures: the caller does. Also new:
+  `PluginInterface`, `HostFunctions` and the generated
+  `<Trait>Binding::functions`.
+- The trait `TypedClient` (FIDIUS-T-0229). `#[plugin_interface]` implements it
+  for each generated client. It gives the interface of the client, and makes
+  the client from a `PluginHandle`.
 - A WASM component compiles once in a process (FIDIUS-T-0259). A later load of the
   same component, also with another config or other grants, makes a new instance from
   the compiled code. The process keeps the 32 components that were used last.
@@ -119,20 +143,19 @@
   With no config, or one that does not decode, the first call used a null
   instance. A panic in `configure` ended the process at once. Each one now gives
   `LoadError::ConfigRefused`. A panic in the `Drop` of a plugin ended the process
-  too, and does not now. For the panics, build the plugin again. `fidius test`
-  says that a plugin that needs a config is not tested. It crashed before.
+  too, and does not now. `fidius test` says that a plugin that needs a config is
+  not tested. It crashed before.
 - **A host could call the wrong method of a native plugin** (FIDIUS-T-0243). The
   typed client did not check the plugin. With a plugin of another interface, or
   one built before the methods of the trait moved, a call ran another method,
   with no error. `from_handle` and `in_process` now refuse such a plugin. A host
   that calls by index can do the check with `PluginHandle::check_interface`.
-  Moved methods are found only in plugins that you build with this release.
   Put a new optional method at the end of the trait: old plugins then still work.
 - **A native plugin could run the wrong method** (FIDIUS-T-0240). When the
   methods of a `#[plugin_impl]` block were in another order than in the trait, a
   call of one method ran another one, with no error. The order does not matter
-  now. The fault is in the built library: compare the order in your plugins, and
-  build again each one where it differs. Python and WASM plugins did not have it.
+  now. The fault is in the built library, so the new build of the plugin fixes it.
+  Python and WASM plugins did not have it.
 - `fidius_build::emit_wit` leaves out a `#[derive(WitType)]` type that no method
   uses. The plugin did not compile with one.
 - Optional methods of Python and WASM plugins (FIDIUS-T-0227). The typed
@@ -161,7 +184,17 @@
 
 ### Compatibility
 
-The native ABI and the interface hashes do not change. Rust API changes:
+**Rebuild native plugins.** `ABI_VERSION` is now 700 (was 600; derived from the
+minor version, FIDIUS-A-0002). A 0.7 host refuses a native (cdylib) plugin built
+with fidius 0.6.x, with `LoadError::IncompatibleAbiVersion`. WASM components and
+Python plugins are not checked against `ABI_VERSION`: they load unchanged.
+Interface hashes do not change, except in a Python stub of an interface with an
+optional method (see Fixed).
+
+Rust API changes, with those in Removed and Changed:
+
+- `PluginDescriptor` has a new field at its end, `method_ids`. Code that builds
+  one with a struct literal (not through the macros) does not compile.
 
 - The generated `new_<trait>_vtable` function is gone. `<Trait>_VTableBuilder`
   takes its place, with one setter for each method. Only generated code used it.
@@ -185,9 +218,11 @@ The native ABI and the interface hashes do not change. Rust API changes:
   signature, which stopped the load before. `load_wasm` and `load_python` do not
   change. A `match` that lists every variant does not compile.
 - New variants of `LoadError`: `PluginNameRequired`, `PluginNotInPackage`,
-  `NotLoadable`, `UnsupportedOption` and `RuntimeNotEnabled`. Only `load_path`
-  gives them. New variant `PythonLoadError::ModuleFromElsewhere`. A `match` that
+  `NotLoadable`, `UnsupportedOption`, `RuntimeNotEnabled` and
+  `PythonModuleTaken`. Only `load_path` gives them. New variant `PythonLoadError::ModuleFromElsewhere`. A `match` that
   lists every variant does not compile.
+- `unpack_package` refuses an archive with something beside the folder of the
+  package. `fidius package pack` never makes one.
 - A second bind of the same host-function table to one library now succeeds. It
   gave `HostBindFailed` before. A different table still fails.
 

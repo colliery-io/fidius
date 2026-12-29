@@ -11,7 +11,7 @@ runnable counterpart under [`examples/`](https://github.com/colliery-io/fidius/t
 Enable the host surface on the `fidius` facade:
 
 ```toml
-fidius = { version = "0.6", features = ["streaming"] } # implies "host"
+fidius = { version = "0.7", features = ["streaming"] } # implies "host"
 ```
 
 ## Build a host and load a plugin
