@@ -148,52 +148,89 @@ pub fn unpack_fid(archive: &Path, dest: &Path) -> Result<PathBuf, PackageError> 
 /// This runs code of the author and of each dependency: build scripts and
 /// macros.
 pub fn build_package(dir: &Path, release: bool) -> Result<PathBuf, PackageError> {
-    cargo_build(dir, release, false)
+    let mut cargo = cargo_in(dir)?;
+    cargo.arg("build");
+    if release {
+        cargo.arg("--release");
+    }
+    run_build(cargo, dir)
 }
 
-/// Like [`build_package`], for source that must not change. When the package
-/// has a `Cargo.lock`, the build uses exactly its versions, and fails when it
-/// does not match `Cargo.toml`.
-pub fn build_package_locked(dir: &Path, release: bool) -> Result<PathBuf, PackageError> {
-    cargo_build(dir, release, dir.join("Cargo.lock").exists())
+/// Build verified source for `target`, in release mode, so that only the
+/// package decides the result. [`build_package`] is for development.
+///
+/// - The output is in the folder `target` of the package, and nowhere else.
+/// - A `Cargo.lock` in the package is used as it is. The build fails when it does
+///   not match `Cargo.toml`.
+/// - It fails when a `Cargo.toml` in a parent folder makes the package a part of
+///   its workspace: that one would choose the versions and the settings.
+/// - `RUSTFLAGS` of the environment has no effect.
+///
+/// Cargo also reads `.cargo/config.toml` in each parent folder. So nobody else
+/// may write to those.
+pub fn build_package_isolated(dir: &Path, target: &str) -> Result<PathBuf, PackageError> {
+    let dir = dir.canonicalize().map_err(PackageError::Io)?;
+    let mut metadata = cargo_in(&dir)?;
+    metadata.args(["metadata", "--no-deps", "--format-version", "1"]);
+    let metadata: serde_json::Value = serde_json::from_slice(&run(metadata)?)
+        .map_err(|e| PackageError::BuildFailed(format!("cargo metadata: {e}")))?;
+    let root = metadata["workspace_root"].as_str().unwrap_or_default();
+    if Path::new(root) != dir {
+        return Err(PackageError::BuildFailed(format!(
+            "{} is a part of the workspace in {root}",
+            dir.display()
+        )));
+    }
+
+    let mut cargo = cargo_in(&dir)?;
+    cargo.args(["build", "--release", "--target", target]);
+    cargo.arg("--target-dir").arg(dir.join("target"));
+    if dir.join("Cargo.lock").exists() {
+        cargo.arg("--locked");
+    }
+    cargo.env_remove("RUSTFLAGS");
+    cargo.env_remove("CARGO_ENCODED_RUSTFLAGS");
+    run_build(cargo, &dir)
 }
 
-fn cargo_build(dir: &Path, release: bool, locked: bool) -> Result<PathBuf, PackageError> {
-    let cargo_toml = dir.join("Cargo.toml");
-    if !cargo_toml.exists() {
+/// Cargo with the package as its current folder. It takes the
+/// `.cargo/config.toml` and the `rust-toolchain.toml` from there.
+fn cargo_in(dir: &Path) -> Result<std::process::Command, PackageError> {
+    if !dir.join("Cargo.toml").exists() {
         return Err(PackageError::BuildFailed(format!(
             "Cargo.toml not found in {}",
             dir.display()
         )));
     }
+    let mut cargo = std::process::Command::new("cargo");
+    cargo.current_dir(dir);
+    Ok(cargo)
+}
 
-    let mut cmd = std::process::Command::new("cargo");
-    cmd.arg("build").arg("--manifest-path").arg(&cargo_toml);
-    // On stdout, the files that cargo made. The errors stay text, on stderr.
-    cmd.arg("--message-format=json-render-diagnostics");
-    if release {
-        cmd.arg("--release");
-    }
-    if locked {
-        cmd.arg("--locked");
-    }
-
-    let output = cmd.output().map_err(PackageError::Io)?;
-
+/// The stdout of cargo. When it fails, the error has its stderr.
+fn run(mut cargo: std::process::Command) -> Result<Vec<u8>, PackageError> {
+    let output = cargo.output().map_err(PackageError::Io)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(PackageError::BuildFailed(stderr.to_string()));
     }
+    Ok(output.stdout)
+}
 
-    let manifest = cargo_toml.canonicalize().map_err(PackageError::Io)?;
-    String::from_utf8_lossy(&output.stdout)
+fn run_build(mut cargo: std::process::Command, dir: &Path) -> Result<PathBuf, PackageError> {
+    // On stdout, the files that cargo made. The errors stay text, on stderr.
+    cargo.arg("--message-format=json-render-diagnostics");
+    let stdout = run(cargo)?;
+    let manifest = dir.join("Cargo.toml");
+    let manifest = manifest.canonicalize().map_err(PackageError::Io)?;
+    String::from_utf8_lossy(&stdout)
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
         .find_map(|message| cdylib_of(&message, &manifest))
         .ok_or_else(|| {
             PackageError::BuildFailed(format!(
                 "the build made no cdylib of {}: set `crate-type = [\"cdylib\"]`",
-                cargo_toml.display()
+                manifest.display()
             ))
         })
 }

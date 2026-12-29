@@ -60,16 +60,23 @@ impl Components {
     fn get(&self, engine: &Engine, bytes: &[u8]) -> wasmtime::Result<Component> {
         // Of the bytes themselves, so a different component never gets this one.
         let slot = self.slot(Sha256::digest(bytes).into());
-        let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(component) = &*slot {
+        let mut component = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(component) = &*component {
             return Ok(component.clone());
         }
         #[cfg(test)]
         self.compiles
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        // After an error the slot stays empty, and the next load tries again.
-        let component = Component::new(engine, bytes)?;
-        Ok(slot.insert(component).clone())
+        match Component::new(engine, bytes) {
+            Ok(compiled) => Ok(component.insert(compiled).clone()),
+            Err(e) => {
+                // The next load tries again. A bad component must not take the
+                // place of a good one.
+                let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+                slots.retain(|(_, other)| !Arc::ptr_eq(other, &slot));
+                Err(e)
+            }
+        }
     }
 
     fn slot(&self, digest: [u8; 32]) -> Slot {
@@ -146,6 +153,7 @@ mod tests {
             assert!(components.get(&engine, b"not a component").is_err());
             assert_eq!(compiles(&components), tries);
         }
+        assert!(components.slots.lock().unwrap().is_empty());
     }
 
     /// All loads of the host go through the one cache.

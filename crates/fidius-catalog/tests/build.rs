@@ -16,39 +16,23 @@
 
 mod support;
 
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use fidius_catalog::{BlobStore, CatalogError, Entry, ListFilter, PLATFORM};
 use fidius_core::descriptor::ABI_VERSION;
 use support::*;
 use test_plugin_smoke::GreeterClient;
-use tokio::sync::{Mutex, MutexGuard};
 
-/// The temporary folder of this process, for one test at a time. So each test
-/// can check that a build leaves nothing in it.
-struct Temporary(PathBuf, #[allow(dead_code)] MutexGuard<'static, ()>);
-
-impl Temporary {
-    async fn new() -> Self {
-        static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
-        static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
-        let guard = ONE_AT_A_TIME.lock().await;
-        let dir = DIR.get_or_init(|| {
-            let dir = tempfile::TempDir::new().unwrap();
-            std::env::set_var("TMPDIR", dir.path());
-            dir
-        });
-        Self(dir.path().to_path_buf(), guard)
-    }
-
-    fn items(&self) -> BTreeSet<PathBuf> {
-        let items = std::fs::read_dir(&self.0).unwrap();
-        items.map(|item| item.unwrap().path()).collect()
-    }
+/// The unfinished folders in the cache.
+fn work_folders(f: &Fixture) -> usize {
+    let items = std::fs::read_dir(f.cache()).unwrap();
+    let names = items.map(|item| item.unwrap().file_name());
+    names
+        .filter(|name| name.to_string_lossy().starts_with(".tmp-"))
+        .count()
 }
 
 fn write(dir: &Path, file: &str, content: &str) {
@@ -65,7 +49,7 @@ fn source(code: &str, dependencies: &str) -> tempfile::TempDir {
         "Cargo.toml",
         &format!(
             "[package]\nname = \"zz-built\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\
-             [lib]\ncrate-type = [\"cdylib\"]\n[workspace]\n[features]\nhost = []\n\
+             [lib]\ncrate-type = [\"cdylib\"]\n[features]\nhost = []\n\
              [dependencies]\n{dependencies}"
         ),
     );
@@ -98,7 +82,6 @@ async fn entry(f: &Fixture) -> Entry {
 /// One async thread: while the package compiles, a different task goes on.
 #[tokio::test]
 async fn a_build_makes_a_library_that_loads() {
-    let tmp = Temporary::new().await;
     let f = Fixture::new();
     let fidius = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fidius");
     let dir = source(
@@ -130,15 +113,22 @@ async fn a_build_makes_a_library_that_loads() {
             }
         }
     });
-    let (builder, before) = (builder(), tmp.items());
+    let builder = builder();
     let built = catalog.build("built", "1.0.0", Some(&builder)).await;
     ticker.abort();
     built.unwrap();
     assert!(ticks.load(Ordering::SeqCst) > 20);
-    assert_eq!(tmp.items(), before, "nothing is left");
+    assert_eq!(work_folders(&f), 0, "nothing is left");
 
     let client: GreeterClient = catalog.load("built").await.unwrap();
     assert_eq!(greet(&client), "Hej, Ada!");
+    // A second build has nothing to do, and needs no compile.
+    let start = std::time::Instant::now();
+    catalog
+        .build("built", "1.0.0", Some(&builder))
+        .await
+        .unwrap();
+    assert!(start.elapsed() < Duration::from_secs(1));
     // The version has the package and the library.
     let entry = entry(&f).await;
     assert_eq!(entry.digest, digest);
@@ -148,7 +138,6 @@ async fn a_build_makes_a_library_that_loads() {
 
 #[tokio::test]
 async fn a_build_that_fails_adds_nothing() {
-    let tmp = Temporary::new().await;
     let stale_lock = source("", "");
     write(stale_lock.path(), "Cargo.lock", "version = 4\n");
     for (dir, reason) in [
@@ -158,21 +147,20 @@ async fn a_build_that_fails_adds_nothing() {
     ] {
         let f = Fixture::new();
         f.publish(dir.path()).await;
-        let (builder, before) = (builder(), tmp.items());
+        let builder = builder();
         let build = f.catalog();
         let e = build.build("built", "1.0.0", Some(&builder)).await;
         let e = e.unwrap_err().to_string();
         assert!(e.contains(reason), "{reason}: {e}");
         assert!(entry(&f).await.builds.is_empty());
         assert_eq!(f.blobs().list().await.unwrap().len(), 1, "the package");
-        assert_eq!(tmp.items(), before, "nothing is left");
+        assert_eq!(work_folders(&f), 0, "nothing is left");
     }
 }
 
 /// The build script would run before anything else of the package.
 #[tokio::test]
 async fn source_that_no_author_signed_does_not_run() {
-    let _tmp = Temporary::new().await;
     let f = Fixture::new();
     let dir = source("", "");
     let marker = f.tmp.path().join("ran");
@@ -195,7 +183,6 @@ async fn source_that_no_author_signed_does_not_run() {
 
 #[tokio::test]
 async fn a_python_package_is_not_compiled() {
-    let _tmp = Temporary::new().await;
     let f = Fixture::new();
     let dir = package(
         "built",
@@ -212,4 +199,29 @@ async fn a_python_package_is_not_compiled() {
     let e = f.catalog().build("built", "2.0.0", Some(&builder)).await;
     let e = e.unwrap_err();
     assert!(matches!(e, CatalogError::VersionNotFound { .. }), "{e}");
+}
+
+/// A `Cargo.toml` around the package would choose its versions and settings.
+#[tokio::test]
+async fn a_workspace_around_the_package_is_refused() {
+    let f = Fixture::new();
+    f.publish(source("", "").path()).await;
+    std::fs::create_dir_all(f.tmp.path().join("cache")).unwrap();
+    let workspace = "[workspace]\nmembers = [\"cache/.tmp*/*\"]\nresolver = \"2\"\n";
+    write(f.tmp.path(), "Cargo.toml", workspace);
+    let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    std::fs::set_permissions(f.cache(), private).unwrap();
+    let builder = builder();
+    let e = f.catalog().build("built", "1.0.0", Some(&builder)).await;
+    let e = e.unwrap_err().to_string();
+    assert!(e.contains("a part of the workspace"), "{e}");
+}
+
+/// A signer that is missing fails before the compile.
+#[tokio::test]
+async fn a_build_needs_a_signer() {
+    let f = Fixture::new();
+    f.publish(source("fn broken(", "").path()).await;
+    let e = f.catalog().build("built", "1.0.0", None).await.unwrap_err();
+    assert!(matches!(e, CatalogError::SignatureMissing { .. }), "{e}");
 }

@@ -15,7 +15,7 @@ members = [
     "crates/fidius-bdd",
     "examples",
 ]
-exclude = ["tests/test-plugin-smoke", "tests/test-plugin-hostcall", "tests/test-plugin-soak", "tests/test-plugin-async-workers", "tests/test-plugin-async", "tests/test-plugin-contract", "tests/test-plugin-unload", "tests/bdd/speaker", "tests/bdd/order", "tests/bdd/evolving", "tests/bdd/marked", "tests/bdd/explorer", "tests/bdd/flows", "tests/bdd/greeter", "tests/bdd/worker"]
+exclude = ["tests/test-plugin-smoke", "tests/test-plugin-hostcall", "tests/test-plugin-soak", "tests/test-plugin-async-workers", "tests/test-plugin-async", "tests/test-plugin-contract", "tests/test-plugin-unload", "examples/catalog-plugin", "tests/bdd/speaker", "tests/bdd/order", "tests/bdd/evolving", "tests/bdd/marked", "tests/bdd/explorer", "tests/bdd/flows", "tests/bdd/greeter", "tests/bdd/worker"]
 resolver = "2"
 
 [workspace.dependencies]

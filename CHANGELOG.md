@@ -70,7 +70,7 @@
   (FIDIUS-T-0232). `Catalog::fetch` gives a builder the verified source.
 - `Catalog::build` compiles a published Rust package, signs the library and adds it
   to the version, with one call (FIDIUS-T-0260). Also
-  `package::build_package_locked`, which keeps to the `Cargo.lock` of the package.
+  `package::build_package_isolated`, for a build that only the package decides.
 - `Catalog::load` and `load_with` load a plugin of any runtime by name, and give
   its typed client (FIDIUS-T-0233): `catalog.load("blur@1.2.0::BoxBlur")`. Each
   load verifies the files in the local cache again. `load_latest` loads the

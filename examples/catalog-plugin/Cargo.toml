@@ -1,0 +1,19 @@
+# The plugin of the example `11_catalog`. Standalone: kept out of the parent
+# fidius workspace. A real plugin takes fidius from crates.io: `fidius = "0.7"`.
+[workspace]
+
+[package]
+name = "text-tools"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+host = []
+
+[dependencies]
+fidius = { path = "../../crates/fidius" }
+serde = { version = "1", features = ["derive"] }

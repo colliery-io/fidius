@@ -1,0 +1,10 @@
+# The package that the author publishes: this folder, without `target`.
+[package]
+name = "text-tools"
+version = "1.0.0"
+interface = "text-filter"
+interface_version = 1
+
+# Your own fields. The host gives their type at the publish.
+[metadata]
+category = "text"

@@ -56,9 +56,10 @@ use fidius::catalog::{Catalog, FileBlobStore, FileIndex};
 
 let catalog = Catalog::builder()
     .namespace("acme") // the tenant; one fixed name is fine
+    // The storage. For Postgres or an object store, change these two lines.
     .index(FileIndex::new(dir.join("index")))
     .blobs(FileBlobStore::new(dir.join("blobs")))
-    .cache(dir.join("cache")) // on each host, for this user only
+    .cache(cache) // on each machine, for this user only
     .author_keys([author_key]) // who may sign packages
     .builder_keys([builder_key]) // who may sign compiled libraries
     .build()?;
@@ -86,17 +87,9 @@ struct Metadata {
     category: String,
 }
 
-// The author signs the source, and publishes it.
 catalog
-    .publish_folder::<Metadata>(package, Some(&author))
+    .publish_folder::<Metadata>(package, Some(author))
     .await?;
-
-// A builder compiles it for its own platform, and signs the library. This
-// can be a different machine. Python and WASM packages do not need it.
-catalog.build("smoke", "1.0.0", Some(&builder)).await?;
-
-// Until this, a load that names no version does not give the new one.
-catalog.activate("smoke", "1.0.0").await?;
 ```
 
 `publish_folder` copies the folder, adds the Python dependencies, signs and packs.
@@ -115,60 +108,76 @@ A published version does not change. The same content again succeeds and does
 nothing. Other content for the same version fails. A version that you remove stays
 used: nobody can publish it again.
 
-### Who compiles a Rust plugin
+A new version is not active. `catalog.activate("text-tools", "1.0.0")` makes it the one
+that `load` gives.
 
-The author publishes **source**. A **builder** compiles it, and a version then has the
+## Compile a Rust plugin
+
+The author publishes **source**. A **builder** compiles it. The version then has the
 package and one library for each platform. A host only loads the library: it never
-compiles.
+compiles, and needs no Rust. Python and WASM packages do not need this step.
 
-| | Who | Runs |
-|---|---|---|
-| 1 | The author | `publish_folder` |
-| 2 | A builder, on each platform | `catalog.build(package, version, Some(&builder_key))` |
-| 3 | A host | `load` |
+```rust
+catalog.build("text-tools", version, Some(builder)).await?;
+```
 
-The builder can be the author, a CI job or a build service. It needs cargo, and a key
-in the `builder_keys` of the hosts. `build` does these steps:
+The builder can be the author, a CI job or a build service. It needs cargo, and its key
+must be in the `builder_keys` of the hosts. `build` does these steps:
 
 1. It fetches the source and verifies the signature of the author.
 2. It runs `cargo build --release`. With a `Cargo.lock` in the package, it uses
    exactly those versions.
-3. It checks that a host can load the library.
+3. It loads the library once, as a check.
 4. It signs the library and adds it to the version.
 
-**A compile runs code of the author** and of each dependency: build scripts and
-macros. Do not run it on a production host. Use a CI job or a container.
+**A build runs code of the author** and of each dependency. Do not run it on a
+production host: use a CI job or a container. That code can read a key that is in the
+process. To keep the key away from it, give `build` a `Signer` for a key service.
 
-- You can add a build to a version that is already published.
+- You can add a build to a version that is already published. When the version has a
+  build for this platform, `build` does nothing.
 - The library is for the platform and the fidius version of the builder. For a
   different platform, run the builder there.
 - Before the first build, a load fails and says which builds the version has.
-- To compile in your own way, for example for a different platform, use `fetch` and
-  `add_build`.
+- To compile in your own way, use `fetch` and `add_build`.
+
+## Use it on different machines
+
+The author, the builder and the hosts can be different machines. They share only the
+storage:
+
+| | On each machine | Shared |
+|---|---|---|
+| The index and the blob store | | Yes |
+| The namespace and the public keys | The same values in the settings | |
+| The private keys | Only on the machine that signs | |
+| The cache | Its own folder. Do not share it between machines | |
+
+- Use Postgres or an object store. Local folders are for one machine. They work on a
+  shared drive only if it supports file locks.
+- Machines can have different platforms. Each host takes the library for its own.
+- A change is one step in the storage: each machine sees all of it or nothing. The next
+  `load` sees it. A plugin that is loaded stays as it is.
 
 ## Load a plugin
 
 ```rust
 use fidius::LoadOptions;
-use test_plugin_smoke::{CalculatorClient, GreetConfig, GreeterClient};
 
-// The active version. `package@version::Plugin` names a version, and one
-// plugin of a package that has several.
-let calculator: CalculatorClient = catalog.load("smoke::BasicCalculator").await?;
-let sum = calculator.add_direct(&3, &7)?;
+// The macro makes `TextFilterClient` from your interface. The name is
+// `package::Plugin`; a package with one plugin needs only `package`.
+let shout: TextFilterClient = catalog.load("text-tools::Shout").await?;
+let loud = shout.apply(&"hello".to_string())?;
 
 // With a config. `LoadOptions` also has WASM grants, an egress policy and
 // host functions.
-let config = GreetConfig {
-    greeting: "Hello".into(),
+let config = PrefixConfig {
+    prefix: "> ".into(),
 };
-let greeter: GreeterClient = catalog
-    .load_with(
-        "smoke@1.0.0::ConfiguredGreeter",
-        LoadOptions::new().config(&config),
-    )
+let prefix: TextFilterClient = catalog
+    .load_with("text-tools::Prefix", LoadOptions::new().config(&config))
     .await?;
-let text = greeter.greet(&"Ada".to_string())?;
+let quoted = prefix.apply(&"hello".to_string())?;
 ```
 
 The name is `package@version::Plugin`:
@@ -195,7 +204,6 @@ the files in the cache again.
 
 ```rust
 use fidius::catalog::Versioning;
-use test_plugin_smoke::CalculatorClient;
 
 // Whole numbers in place of semver, and each one higher than the last.
 catalog
@@ -203,7 +211,7 @@ catalog
     .await?;
 
 // The highest version, active or not.
-let calculator: CalculatorClient = catalog.load_latest("smoke::BasicCalculator").await?;
+let shout: TextFilterClient = catalog.load_latest("text-tools::Shout").await?;
 ```
 
 | Rule | Versions | Latest |
@@ -229,20 +237,19 @@ plugins and shares them:
 
 ```rust
 use fidius::catalog::{CatalogManager, PluginManager, Unloaded};
-use test_plugin_smoke::CalculatorClient;
 
 let plugins = CatalogManager::new(catalog);
 let first = plugins
-    .load::<CalculatorClient>("smoke::BasicCalculator")
+    .load::<TextFilterClient>("text-tools::Shout")
     .await?;
 // The same client, from any part of the host.
 let second = plugins
-    .load::<CalculatorClient>("smoke::BasicCalculator")
+    .load::<TextFilterClient>("text-tools::Shout")
     .await?;
 assert!(std::sync::Arc::ptr_eq(&first, &second));
 
 // The plugin is freed when the last client drops.
-let unloaded = plugins.unload("smoke::BasicCalculator").await?;
+let unloaded = plugins.unload("text-tools").await?;
 assert_eq!(unloaded, Unloaded::Released);
 ```
 

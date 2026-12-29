@@ -116,7 +116,7 @@ microservice is a *running process*: idle RAM, a scheduler slot, a port, plus th
 operational tax of deploys, restarts, health checks, and autoscaling. A plugin is
 a loaded artifact: **no idle process**, N plugins share one host process, and load
 is a one-time cost — cdylib `dlopen`, or for WASM ~83 µs from a precompiled
-`.cwasm` (~6.6 ms JIT, once in a process for each component), per the
+`.cwasm` (~6.6 ms JIT, then kept in memory: the last 32 components), per the
 [spike](../wasm-component-abi/). So WASM matches a
 local microservice's latency *and* avoids its process + ops footprint entirely.
 
