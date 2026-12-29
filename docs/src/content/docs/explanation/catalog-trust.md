@@ -37,8 +37,8 @@ my host". This page says how the catalog answers it, and what it does not cover.
 `build.json` names the package, the version, the platform, the fidius ABI version,
 and the digests of the source and of the library. The builder says with its
 signature that it verified the source and compiled this library from it. A host
-cannot check that. `fetch` verifies the source for the builder; `add_build` does not
-know if the builder used it.
+cannot check that. `Catalog::build` does it in the right order. A builder that uses
+`add_build` must do it itself.
 
 The two lists are separate. The key of an author cannot sign native code, unless you
 put it in both lists.

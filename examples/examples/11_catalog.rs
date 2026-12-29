@@ -1,16 +1,15 @@
 // Copyright 2026 Colliery, Inc. Licensed under Apache 2.0
 //! The plugin catalog on local folders: an author publishes a package, a
-//! builder adds the compiled library, and a host loads the plugin.
+//! builder compiles it, and a host loads the plugin.
 //!
-//! The plugins are those of `tests/test-plugin-smoke`. The example builds the
-//! library with cargo, into `target/example-catalog`. The keys, the store and
-//! the cache are new for each run.
+//! The plugins are those of `tests/test-plugin-smoke`. The build is a release
+//! build with no earlier one to use, so it takes a while. The keys, the store
+//! and the cache are new for each run.
 //!
 //! Run: `cargo run -p fidius-examples --features catalog --example 11_catalog`
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use fidius::catalog::{Catalog, SigningKey, VerifyingKey};
 
@@ -39,13 +38,10 @@ fn open(dir: &Path, author_key: VerifyingKey, builder_key: VerifyingKey) -> Resu
 async fn publish(
     catalog: &Catalog,
     package: &Path,
-    library: &Path,
     author: SigningKey,
     builder: SigningKey,
 ) -> Result<()> {
     // docs: begin publish
-    use fidius::catalog::NewBuild;
-
     // The type of your `[metadata]`: a package that does not match is refused.
     #[derive(serde::Deserialize)]
     struct Metadata {
@@ -53,15 +49,14 @@ async fn publish(
         category: String,
     }
 
-    let published = catalog
+    // The author signs the source, and publishes it.
+    catalog
         .publish_folder::<Metadata>(package, Some(&author))
         .await?;
 
-    // A Rust package also needs a library for each platform.
-    let build = NewBuild::for_this_platform(std::fs::read(library)?, published.digest);
-    catalog
-        .add_build("smoke", "1.0.0", build, Some(&builder))
-        .await?;
+    // A builder compiles it for its own platform, and signs the library. This
+    // can be a different machine. Python and WASM packages do not need it.
+    catalog.build("smoke", "1.0.0", Some(&builder)).await?;
 
     // Until this, a load that names no version does not give the new one.
     catalog.activate("smoke", "1.0.0").await?;
@@ -134,27 +129,19 @@ async fn versions(catalog: &Catalog) -> Result<()> {
     Ok(())
 }
 
-/// Build the plugin library with the cargo that runs this example.
-fn build_library() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let target = root.join("target/example-catalog");
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let status = Command::new(cargo)
-        .args(["build", "--manifest-path"])
-        .arg(root.join("tests/test-plugin-smoke/Cargo.toml"))
-        .arg("--target-dir")
-        .arg(&target)
-        .status()
-        .expect("run cargo build for tests/test-plugin-smoke");
-    assert!(status.success(), "the build of the plugin failed");
-    let (prefix, suffix) = (std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
-    target.join(format!("debug/{prefix}test_plugin_smoke{suffix}"))
-}
-
-/// The folder of the author. A real one also has the source of the plugin.
+/// The folder of the author: the crate `tests/test-plugin-smoke`, with a
+/// `package.toml`. In the copy, the dependencies in this repository have a full
+/// path. A real package takes fidius from crates.io.
 fn package(dir: &Path) -> std::io::Result<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let plugin = root.join("tests/test-plugin-smoke");
     let package = dir.join("package");
-    std::fs::create_dir(&package)?;
+    std::fs::create_dir_all(package.join("src"))?;
+    std::fs::copy(plugin.join("src/lib.rs"), package.join("src/lib.rs"))?;
+    let crates = root.join("crates").canonicalize()?;
+    let manifest = std::fs::read_to_string(plugin.join("Cargo.toml"))?;
+    let manifest = manifest.replace("../../crates", &crates.display().to_string());
+    std::fs::write(package.join("Cargo.toml"), manifest)?;
     std::fs::write(
         package.join("package.toml"),
         "[package]\nname = \"smoke\"\nversion = \"1.0.0\"\ninterface = \"calculator\"\n\
@@ -176,7 +163,7 @@ async fn main() -> Result<()> {
     let (author, builder) = (new_key()?, new_key()?);
     let catalog = open(dir.path(), author.verifying_key(), builder.verifying_key())?;
     let package = package(dir.path())?;
-    publish(&catalog, &package, &build_library(), author, builder).await?;
+    publish(&catalog, &package, author, builder).await?;
 
     let (sum, text) = load(&catalog).await?;
     println!("3 + 7 = {sum}");

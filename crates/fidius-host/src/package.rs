@@ -141,8 +141,24 @@ pub fn unpack_fid(archive: &Path, dest: &Path) -> Result<PathBuf, PackageError> 
 
 /// Build a package by running `cargo build` inside the package directory.
 ///
-/// Returns the path to the compiled cdylib on success.
+/// Returns the path to the compiled cdylib of the package on success. It can be
+/// outside the directory, when the package is in a workspace or cargo has a
+/// different target directory.
+///
+/// This runs code of the author and of each dependency: build scripts and
+/// macros.
 pub fn build_package(dir: &Path, release: bool) -> Result<PathBuf, PackageError> {
+    cargo_build(dir, release, false)
+}
+
+/// Like [`build_package`], for source that must not change. When the package
+/// has a `Cargo.lock`, the build uses exactly its versions, and fails when it
+/// does not match `Cargo.toml`.
+pub fn build_package_locked(dir: &Path, release: bool) -> Result<PathBuf, PackageError> {
+    cargo_build(dir, release, dir.join("Cargo.lock").exists())
+}
+
+fn cargo_build(dir: &Path, release: bool, locked: bool) -> Result<PathBuf, PackageError> {
     let cargo_toml = dir.join("Cargo.toml");
     if !cargo_toml.exists() {
         return Err(PackageError::BuildFailed(format!(
@@ -153,8 +169,13 @@ pub fn build_package(dir: &Path, release: bool) -> Result<PathBuf, PackageError>
 
     let mut cmd = std::process::Command::new("cargo");
     cmd.arg("build").arg("--manifest-path").arg(&cargo_toml);
+    // On stdout, the files that cargo made. The errors stay text, on stderr.
+    cmd.arg("--message-format=json-render-diagnostics");
     if release {
         cmd.arg("--release");
+    }
+    if locked {
+        cmd.arg("--locked");
     }
 
     let output = cmd.output().map_err(PackageError::Io)?;
@@ -164,31 +185,34 @@ pub fn build_package(dir: &Path, release: bool) -> Result<PathBuf, PackageError>
         return Err(PackageError::BuildFailed(stderr.to_string()));
     }
 
-    let profile = if release { "release" } else { "debug" };
-    let target_dir = dir.join("target").join(profile);
+    let manifest = cargo_toml.canonicalize().map_err(PackageError::Io)?;
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .find_map(|message| cdylib_of(&message, &manifest))
+        .ok_or_else(|| {
+            PackageError::BuildFailed(format!(
+                "the build made no cdylib of {}: set `crate-type = [\"cdylib\"]`",
+                cargo_toml.display()
+            ))
+        })
+}
 
-    // Find the cdylib in the target directory
-    let dylib_ext = if cfg!(target_os = "macos") {
-        "dylib"
-    } else if cfg!(target_os = "windows") {
-        "dll"
-    } else {
-        "so"
-    };
-
-    // Look for any file with the right extension
-    if let Ok(entries) = std::fs::read_dir(&target_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some(dylib_ext) {
-                return Ok(path);
-            }
-        }
+/// The cdylib in a message of cargo, when it is of the package with this
+/// manifest. A dependency can make one too.
+fn cdylib_of(message: &serde_json::Value, manifest: &Path) -> Option<PathBuf> {
+    let of_package = message["reason"] == "compiler-artifact"
+        && Path::new(message["manifest_path"].as_str()?)
+            .canonicalize()
+            .is_ok_and(|path| path == manifest);
+    let kinds = message["target"]["crate_types"].as_array()?;
+    if !of_package || !kinds.iter().any(|kind| kind == "cdylib") {
+        return None;
     }
-
-    Err(PackageError::BuildFailed(format!(
-        "build succeeded but no .{} file found in {}",
-        dylib_ext,
-        target_dir.display()
-    )))
+    let mut files = message["filenames"].as_array()?.iter();
+    files.find_map(|file| {
+        let file = Path::new(file.as_str()?);
+        let dylib = file.extension()? == std::env::consts::DLL_EXTENSION;
+        dylib.then(|| file.to_path_buf())
+    })
 }

@@ -79,8 +79,6 @@ let catalog = Catalog::builder()
 ## Publish a package
 
 ```rust
-use fidius::catalog::NewBuild;
-
 // The type of your `[metadata]`: a package that does not match is refused.
 #[derive(serde::Deserialize)]
 struct Metadata {
@@ -88,15 +86,14 @@ struct Metadata {
     category: String,
 }
 
-let published = catalog
+// The author signs the source, and publishes it.
+catalog
     .publish_folder::<Metadata>(package, Some(&author))
     .await?;
 
-// A Rust package also needs a library for each platform.
-let build = NewBuild::for_this_platform(std::fs::read(library)?, published.digest);
-catalog
-    .add_build("smoke", "1.0.0", build, Some(&builder))
-    .await?;
+// A builder compiles it for its own platform, and signs the library. This
+// can be a different machine. Python and WASM packages do not need it.
+catalog.build("smoke", "1.0.0", Some(&builder)).await?;
 
 // Until this, a load that names no version does not give the new one.
 catalog.activate("smoke", "1.0.0").await?;
@@ -118,17 +115,36 @@ A published version does not change. The same content again succeeds and does
 nothing. Other content for the same version fails. A version that you remove stays
 used: nobody can publish it again.
 
-### Compile on a different machine
+### Who compiles a Rust plugin
 
-A Rust package needs a library for each platform and fidius ABI version. The
-catalog does not compile. The builder does these steps:
+The author publishes **source**. A **builder** compiles it, and a version then has the
+package and one library for each platform. A host only loads the library: it never
+compiles.
 
-1. Call `catalog.fetch(package, version, folder)`. It verifies the signature of the
-   author and gives the source.
-2. Compile the source.
-3. Call `add_build` with the library and the digest that `fetch` gave.
+| | Who | Runs |
+|---|---|---|
+| 1 | The author | `publish_folder` |
+| 2 | A builder, on each platform | `catalog.build(package, version, Some(&builder_key))` |
+| 3 | A host | `load` |
 
-You can add a build to a version that is already published.
+The builder can be the author, a CI job or a build service. It needs cargo, and a key
+in the `builder_keys` of the hosts. `build` does these steps:
+
+1. It fetches the source and verifies the signature of the author.
+2. It runs `cargo build --release`. With a `Cargo.lock` in the package, it uses
+   exactly those versions.
+3. It checks that a host can load the library.
+4. It signs the library and adds it to the version.
+
+**A compile runs code of the author** and of each dependency: build scripts and
+macros. Do not run it on a production host. Use a CI job or a container.
+
+- You can add a build to a version that is already published.
+- The library is for the platform and the fidius version of the builder. For a
+  different platform, run the builder there.
+- Before the first build, a load fails and says which builds the version has.
+- To compile in your own way, for example for a different platform, use `fetch` and
+  `add_build`.
 
 ## Load a plugin
 

@@ -68,6 +68,9 @@
 - `Catalog::publish_folder` and `publish_archive` publish a package, and
   `add_build` adds a library that a builder compiled to a published version
   (FIDIUS-T-0232). `Catalog::fetch` gives a builder the verified source.
+- `Catalog::build` compiles a published Rust package, signs the library and adds it
+  to the version, with one call (FIDIUS-T-0260). Also
+  `package::build_package_locked`, which keeps to the `Cargo.lock` of the package.
 - `Catalog::load` and `load_with` load a plugin of any runtime by name, and give
   its typed client (FIDIUS-T-0233): `catalog.load("blur@1.2.0::BoxBlur")`. Each
   load verifies the files in the local cache again. `load_latest` loads the
@@ -89,6 +92,9 @@
 
 ### Fixed
 
+- `package::build_package` could give the library of a dependency, and did not find
+  one outside the folder of the package, for example in a workspace
+  (FIDIUS-T-0260). It now takes the file that cargo names.
 - **An archive could unpack to more than the size limits** (FIDIUS-T-0232). The
   size in a PAX record, or a very long name, was not counted, so a small `.fid`
   could fill the disk or the memory. `unpack_package` also refuses an archive

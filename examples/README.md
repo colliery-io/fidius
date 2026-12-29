@@ -20,7 +20,7 @@ plugin library first.
 | `08_host_functions` | **Host functions** — the plugin calls back into the host mid-execution (`#[host_interface]`): release/reclaim a host-owned slot, the reentrant host → plugin → host path. |
 | `09_async_calls` | **Async calls** — one async plugin built as a native library and as a WASI 0.3 component; `call_method_async` with a time limit, cancel on drop, many calls in flight. Builds `async-plugin/`. Both halves: `cargo +1.100.0 run -p fidius-examples --features wasi-p3 --example 09_async_calls` (Rust 1.100+, target `wasm32-wasip3`); without the feature, the native half only. |
 | `10_load_a_library` | Load a plugin from a **built library** and call it through the typed client. The code of the host how-to page. Builds `tests/test-plugin-smoke`. |
-| `11_catalog` | **The plugin catalog** on local folders: publish a signed package, add a library, load by name, versions, and load and unload with a manager. The code of the catalog how-to page. Builds `tests/test-plugin-smoke`. Needs `--features catalog`. |
+| `11_catalog` | **The plugin catalog** on local folders: publish a signed package, compile it, load by name, versions, and load and unload with a manager. The code of the catalog how-to page. Compiles `tests/test-plugin-smoke` in release mode. Needs `--features catalog`. |
 
 Examples 01 to 08 use the **in-process** cdylib path (the plugin is linked into the example
 binary) so they're self-contained; 09, 10 and 11 build their plugin with cargo. The same host API loads dylib / WASM / Python
