@@ -39,6 +39,7 @@ export default defineConfig({
 					label: 'How-to guides',
 					items: [
 						{ label: 'Write a Host Application', slug: 'how-to/host-application' },
+						{ label: 'Publish and Load with the Catalog', slug: 'how-to/plugin-catalog' },
 						{ label: 'Build a Production Connector', slug: 'how-to/production-connector' },
 						{ label: 'Scaffold a Project', slug: 'how-to/scaffold-project' },
 						{ label: 'Test Plugins', slug: 'how-to/test-plugins' },
@@ -77,6 +78,7 @@ export default defineConfig({
 						{ label: 'Streaming (server, client, bidirectional)', slug: 'explanation/streaming' },
 						{ label: 'Async Calls (cancel, time limits)', slug: 'explanation/async-calls' },
 						{ label: 'Host Functions (plugin → host callbacks)', slug: 'explanation/host-functions' },
+						{ label: 'The Trust Model of the Catalog', slug: 'explanation/catalog-trust' },
 						{ label: 'Configured Instances', slug: 'explanation/configured-instances' },
 						{ label: 'Wire Format', slug: 'explanation/wire-format' },
 						{ label: 'WASM Component ABI', slug: 'explanation/wasm-component-abi' },

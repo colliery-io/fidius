@@ -130,4 +130,34 @@ impl Deferrable for DeferrablePlugin {
     }
 }
 
+/// A plugin that calls the host while it is configured (FIDIUS-T-0228).
+#[plugin_interface(version = 1, buffer = PluginAllocated)]
+pub trait Hooked: Send + Sync {
+    /// What the host function gave during `configure`.
+    fn from_configure(&self) -> String;
+}
+
+pub struct HookedPlugin {
+    seen: String,
+}
+
+#[plugin_impl(Hooked, config = String)]
+impl Hooked for HookedPlugin {
+    fn from_configure(&self) -> String {
+        self.seen.clone()
+    }
+}
+
+impl HookedPlugin {
+    fn configure(key: String) -> Self {
+        let seen = match TestHostClient::bound() {
+            Ok(host) => host
+                .get_value(&key)
+                .unwrap_or_else(|e| format!("call-error:{e:?}")),
+            Err(e) => format!("not-bound:{e:?}"),
+        };
+        Self { seen }
+    }
+}
+
 fidius::fidius_plugin_registry!();

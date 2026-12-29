@@ -774,6 +774,17 @@ pub fn generate_host_interface(
                 )
             }
 
+            /// `host` as a value for `LoadOptions::bind`, for a native or a
+            /// WASM plugin. Keeps `host` for the rest of the process: make
+            /// the value once and use it for each load.
+            #[cfg(feature = "host")]
+            pub fn functions(
+                host: ::std::sync::Arc<dyn #trait_name>,
+            ) -> #crate_path::host_import::HostFunctions {
+                // SAFETY: `table` builds a valid table that is never freed.
+                unsafe { #crate_path::host_import::HostFunctions::from_table(Self::table(host)) }
+            }
+
             /// Bind `host` into a **WASM-backed** `PluginHandle` — the wasm
             /// variant of [`Self::bind`]. The guest dispatches host functions
             /// through the `fidius:host-call` import, which gates **every**

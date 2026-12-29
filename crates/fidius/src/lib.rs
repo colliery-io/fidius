@@ -166,8 +166,9 @@ pub use fidius_core::async_runtime;
 // reach into `fidius-host` directly (FIDIUS-T-0176 facade-completeness audit).
 #[cfg(feature = "host")]
 pub use fidius_host::{
-    CallError, HostImportInfo, LoadError, LoadedLibrary, LoadedPlugin, PluginExecutor,
-    PluginHandle, PluginHost, PluginHostBuilder, PluginInfo, PluginLibrary, PluginRuntimeKind,
+    CallError, HostFunctions, HostImportInfo, LoadError, LoadOptions, LoadedLibrary, LoadedPlugin,
+    PluginExecutor, PluginHandle, PluginHost, PluginHostBuilder, PluginInfo, PluginInterface,
+    PluginLibrary, PluginRuntimeKind, TypedClient,
 };
 
 /// Package functions for a host: unpack, verify, read the manifest, build.
@@ -215,6 +216,15 @@ pub use fidius_host::{
     http_types, EgressDenied, EgressPolicy, ResponseDirective, TcpTarget, TlsRoots, TlsRootsError,
 };
 
+/// The plugin catalog: publish, store, verify and load plugins from authors.
+/// See the how-to page "Publish and Load Plugins with the Catalog".
+///
+/// The features `catalog-postgres` and `catalog-object-store` add the modules
+/// `postgres` and `object`. A plugin still needs the feature of its runtime:
+/// `wasm`, or `python` of `fidius-host`.
+#[cfg(feature = "catalog")]
+pub use fidius_catalog as catalog;
+
 // Re-export inventory so fidius_plugin_registry!() works via fidius_core
 pub use fidius_core::inventory;
 
@@ -243,6 +253,9 @@ mod facade_host_surface {
         _loaded: &crate::LoadedPlugin,
         _lib: &crate::LoadedLibrary,
         _library: &crate::PluginLibrary,
+        _options: crate::LoadOptions,
+        _interface: crate::PluginInterface,
+        _functions: crate::HostFunctions,
         _package_err: &crate::package::PackageError,
         _manifest: &crate::package::PackageManifest<()>,
         _exec: &dyn crate::PluginExecutor,

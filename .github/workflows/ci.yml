@@ -57,8 +57,12 @@ jobs:
       - name: Run the library example
         if: matrix.profile == 'dev'
         run: cargo run -p fidius-examples --example 10_load_a_library
-      # No crate of the workspace turns on `python` of fidius-host, so the step
-      # above does not run its Python tests (FIDIUS-T-0227).
+      - name: Run the catalog example
+        if: matrix.profile == 'dev'
+        run: cargo run -p fidius-examples --features catalog --example 11_catalog
+
+      # No crate of the workspace turns on `python` of fidius-host, so the test
+      # step does not run its Python tests (FIDIUS-T-0227).
       - name: Run Python-backend tests
         if: matrix.profile == 'dev'
         run: cargo test -p fidius-host --features python,async,streaming
@@ -169,3 +173,39 @@ jobs:
       # native plugins only.
       - name: Short soak run (native + WASM)
         run: cargo test -p fidius-soak --features wasi-p3 --test short_run
+
+  catalog:
+    name: Catalog backends
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      FIDIUS_TEST_POSTGRES_URL: postgres://postgres:test@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          # A test loads a WASM plugin.
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: catalog
+      # The Postgres backend (FIDIUS-T-0235) links libpq.
+      - run: sudo apt-get update && sudo apt-get install -y libpq-dev
+      # `--no-deps`: the other jobs lint the other crates.
+      - run: cargo clippy --no-deps -p fidius-catalog --all-features --all-targets -- -D warnings
+      - run: cargo test -p fidius-catalog --all-features
+      # The features of the facade, alone and together (FIDIUS-T-0237).
+      - run: cargo test -p fidius --features catalog
+      - run: cargo test -p fidius --features catalog-postgres
+      - run: cargo test -p fidius --features catalog-object-store
+      - run: cargo test -p fidius --all-features

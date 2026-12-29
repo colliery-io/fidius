@@ -19,8 +19,8 @@
 //! Loading steps:
 //!
 //! 1. Read the package's `package.toml` and assert `runtime = "python"`.
-//! 2. Prepend `<dir>/vendor` and `<dir>` to `sys.path` (idempotent — repeated
-//!    loads of the same package don't insert twice).
+//! 2. Put `<dir>/vendor` and `<dir>` at the front of `sys.path` (repeated loads
+//!    of the same package don't insert twice).
 //! 3. Import the entry module declared in `[python].entry_module`.
 //! 4. Validate the module's `__interface_hash__` constant against the
 //!    descriptor passed by the host. Mismatch = clean load error.
@@ -58,10 +58,11 @@ pub enum PythonLoadError {
     #[error("package at {path} is missing the [python] section")]
     MissingPythonSection { path: String },
 
-    /// The interpreter already has a module of this name, from another place
-    /// (FIDIUS-T-0254). The plugin would run that code.
+    /// Python would take the entry module, or a parent of it, from another place
+    /// (FIDIUS-T-0254), and the plugin would run that code. The process has a
+    /// module of that name, or another folder on `sys.path` has one that wins.
     #[error(
-        "entry module '{module}' of the package at {package} is already loaded from {loaded}. \
+        "Python takes module '{module}' of the package at {package} from {loaded}. \
          The Python plugins of a process share their modules: give each entry module its own \
          name, or load one version of a package in a process"
     )]
@@ -117,50 +118,7 @@ pub fn load_python_plugin(
     package_dir: &Path,
     descriptor: &'static PythonInterfaceDescriptor,
 ) -> Result<PythonPluginHandle, PythonLoadError> {
-    ensure_initialized();
-
-    let manifest = load_manifest_untyped(package_dir)?;
-    if !matches!(manifest.package.runtime(), PackageRuntime::Python) {
-        return Err(PythonLoadError::NotPythonRuntime {
-            path: package_dir.display().to_string(),
-            got: manifest
-                .package
-                .runtime
-                .clone()
-                .unwrap_or_else(|| "rust".to_string()),
-        });
-    }
-    let py_meta =
-        manifest
-            .python
-            .as_ref()
-            .ok_or_else(|| PythonLoadError::MissingPythonSection {
-                path: package_dir.display().to_string(),
-            })?;
-
-    info!(
-        package = %package_dir.display(),
-        interface = descriptor.interface_name,
-        entry_module = py_meta.entry_module,
-        "loading python plugin"
-    );
-
-    Python::attach(|py| {
-        let module = import_entry_module(py, &py_meta.entry_module, package_dir)?;
-
-        validate_interface_hash(&module, descriptor)?;
-        let module_name = module
-            .name()
-            .map(|n| n.to_string())
-            .unwrap_or_else(|_| descriptor.interface_name.to_string());
-        let method_callables = resolve_methods(module.as_any(), descriptor, &module_name)?;
-
-        Ok(PythonPluginHandle::new(
-            descriptor,
-            module.unbind().into(),
-            method_callables,
-        ))
-    })
+    load(package_dir, descriptor, None)
 }
 
 /// Load a **configured** Python plugin instance (FIDIUS-A-0006 / CI.4): import the
@@ -172,6 +130,14 @@ pub fn load_python_plugin_configured(
     package_dir: &Path,
     descriptor: &'static PythonInterfaceDescriptor,
     config: &serde_json::Value,
+) -> Result<PythonPluginHandle, PythonLoadError> {
+    load(package_dir, descriptor, Some(config))
+}
+
+fn load(
+    package_dir: &Path,
+    descriptor: &'static PythonInterfaceDescriptor,
+    config: Option<&serde_json::Value>,
 ) -> Result<PythonPluginHandle, PythonLoadError> {
     ensure_initialized();
 
@@ -193,14 +159,35 @@ pub fn load_python_plugin_configured(
             .ok_or_else(|| PythonLoadError::MissingPythonSection {
                 path: package_dir.display().to_string(),
             })?;
+    let entry_module = py_meta.entry_module.as_str();
+
+    info!(
+        package = %package_dir.display(),
+        interface = descriptor.interface_name,
+        entry_module,
+        "loading python plugin"
+    );
 
     Python::attach(|py| {
-        let module = import_entry_module(py, &py_meta.entry_module, package_dir)?;
+        let module = import_entry_module(py, entry_module, package_dir)?;
         validate_interface_hash(&module, descriptor)?;
+
+        let Some(config) = config else {
+            let module_name = module
+                .name()
+                .map(|n| n.to_string())
+                .unwrap_or_else(|_| descriptor.interface_name.to_string());
+            let method_callables = resolve_methods(module.as_any(), descriptor, &module_name)?;
+            return Ok(PythonPluginHandle::new(
+                descriptor,
+                module.unbind().into(),
+                method_callables,
+            ));
+        };
 
         let cfg_obj = crate::value_bridge::value_to_pyobject(py, config).map_err(|e| {
             PythonLoadError::ImportFailed {
-                module: py_meta.entry_module.clone(),
+                module: entry_module.to_string(),
                 message: format!("config conversion failed: {e}"),
             }
         })?;
@@ -208,11 +195,11 @@ pub fn load_python_plugin_configured(
             .getattr("__fidius_configure__")
             .and_then(|f| f.call1((cfg_obj,)))
             .map_err(|e| PythonLoadError::ImportFailed {
-                module: py_meta.entry_module.clone(),
+                module: entry_module.to_string(),
                 message: format!("__fidius_configure__ failed: {e}"),
             })?;
 
-        let ctx = format!("{} instance", py_meta.entry_module);
+        let ctx = format!("{entry_module} instance");
         let method_callables = resolve_methods(&instance, descriptor, &ctx)?;
         Ok(PythonPluginHandle::new(
             descriptor,
@@ -222,8 +209,9 @@ pub fn load_python_plugin_configured(
     })
 }
 
-/// Import the entry module of the package. When that fails, the package leaves
-/// `sys.path` again: a plugin that is loaded must not find a module there.
+/// Import the entry module of the package, and make sure that it is the one of
+/// this package. When that fails, the package leaves `sys.path` again: a plugin
+/// that is loaded must not find a module there.
 fn import_entry_module<'py>(
     py: Python<'py>,
     name: &str,
@@ -241,47 +229,122 @@ fn import_entry_module<'py>(
     module
 }
 
-/// Import a module, and make sure that it is the one of this package.
-/// `sys.modules` gives a module that is loaded already by its name alone.
+/// The checks before the import keep the code of another package from running.
+/// The one after it is for what the import itself changed.
 fn import_from<'py>(
     py: Python<'py>,
     name: &str,
     package_dir: &Path,
 ) -> Result<Bound<'py, PyModule>, PythonLoadError> {
+    let mut parent = String::new();
+    for part in name.split('.') {
+        if !parent.is_empty() {
+            parent.push('.');
+        }
+        parent.push_str(part);
+        if let Some(module) = loaded_module(py, &parent)? {
+            require_inside(module_origins(&module), &parent, package_dir)?;
+        }
+    }
+    require_spec_inside(py, name, package_dir)?;
     let module = py.import(name).map_err(|e| PythonLoadError::ImportFailed {
         module: name.to_string(),
         message: e.to_string(),
     })?;
+    require_inside(module_origins(module.as_any()), name, package_dir)?;
+    Ok(module)
+}
 
-    // A folder with no `__init__.py` has no file, and a built-in module has
-    // neither of the two.
-    let file = module
-        .getattr("__file__")
-        .and_then(|f| f.extract::<PathBuf>());
-    let loaded = file.ok().or_else(|| {
-        let paths = module.getattr("__path__").ok()?;
-        paths.try_iter().ok()?.next()?.ok()?.extract().ok()
-    });
+/// The module that the process has under `name`, if any.
+fn loaded_module<'py>(
+    py: Python<'py>,
+    name: &str,
+) -> Result<Option<Bound<'py, PyAny>>, PythonLoadError> {
+    py.import("sys")
+        .and_then(|sys| sys.getattr("modules"))
+        .and_then(|modules| modules.call_method1("get", (name,)))
+        .map(|module| (!module.is_none()).then_some(module))
+        .map_err(|e| import_failure("sys.modules", e))
+}
+
+/// Refuse an entry module that Python would take from outside `package_dir`.
+/// The top package decides where the rest comes from. A folder with no
+/// `__init__.py` loses to a package of that name anywhere on `sys.path`.
+fn require_spec_inside(
+    py: Python<'_>,
+    entry_module: &str,
+    package_dir: &Path,
+) -> Result<(), PythonLoadError> {
+    let top = entry_module.split('.').next().unwrap_or(entry_module);
+    if loaded_module(py, top)?.is_some() {
+        return Ok(()); // Checked already.
+    }
+    let spec = py
+        .import("importlib.util")
+        .and_then(|util| util.call_method1("find_spec", (top,)))
+        .map_err(|e| import_failure(top, e))?;
+    if spec.is_none() {
+        return Ok(()); // The import reports it.
+    }
+    let origin = spec
+        .getattr("origin")
+        .and_then(|o| o.extract::<Option<PathBuf>>())
+        .ok()
+        .flatten();
+    let origins = match origin {
+        Some(file) => vec![file],
+        None => paths(spec.getattr("submodule_search_locations")),
+    };
+    require_inside(origins, top, package_dir)
+}
+
+/// Refuse a module when one of its origins is not in `package_dir`.
+fn require_inside(
+    origins: Vec<PathBuf>,
+    name: &str,
+    package_dir: &Path,
+) -> Result<(), PythonLoadError> {
     // The two can name the same folder through a link, and a file of the package
     // can be a link to another place.
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let of_this_package = |loaded: &Path| {
-        loaded.starts_with(package_dir) || real(loaded).starts_with(real(package_dir))
-    };
-    match loaded {
-        Some(loaded) if of_this_package(&loaded) => Ok(module),
-        loaded => Err(PythonLoadError::ModuleFromElsewhere {
-            module: name.to_string(),
-            package: package_dir.display().to_string(),
-            loaded: loaded.map_or("Python itself".to_string(), |l| l.display().to_string()),
-        }),
+    let dir = real(package_dir);
+    let inside = |origin: &Path| origin.starts_with(package_dir) || real(origin).starts_with(&dir);
+    let outside = origins.iter().find(|origin| !inside(origin));
+    if outside.is_none() && !origins.is_empty() {
+        return Ok(());
     }
+    Err(PythonLoadError::ModuleFromElsewhere {
+        module: name.to_string(),
+        package: package_dir.display().to_string(),
+        loaded: outside.map_or("Python itself".to_string(), |o| o.display().to_string()),
+    })
 }
 
-/// Prepend `<dir>/vendor` and `<dir>` to `sys.path` if not already present.
-/// Both are pushed at index 0 so they shadow anything else with the same
-/// module name — important for the vendored-deps story. Gives the entries that it
-/// added.
+/// Where a module comes from: its file, or the folders of a package that has
+/// no `__init__.py`. Empty for a module that Python or the host made.
+fn module_origins(module: &Bound<'_, PyAny>) -> Vec<PathBuf> {
+    if let Ok(file) = module
+        .getattr("__file__")
+        .and_then(|f| f.extract::<PathBuf>())
+    {
+        return vec![file];
+    }
+    paths(module.getattr("__path__"))
+}
+
+/// The paths of a Python list of paths. Empty when it is not one.
+fn paths(list: PyResult<Bound<'_, PyAny>>) -> Vec<PathBuf> {
+    let Ok(list) = list.and_then(|l| l.try_iter()) else {
+        return Vec::new();
+    };
+    list.filter_map(|p| p.and_then(|p| p.extract::<PathBuf>()).ok())
+        .collect()
+}
+
+/// Put `<dir>/vendor` and `<dir>` at the front of `sys.path`, so they shadow
+/// anything else with the same module name — important for the vendored-deps
+/// story. One that is there already moves to the front. Gives the entries that
+/// were not there.
 fn prepend_sys_path(py: Python<'_>, dir: &Path) -> Result<Vec<String>, PythonLoadError> {
     let sys = py.import("sys").map_err(|e| import_failure("sys", e))?;
     let path_attr = sys
@@ -296,19 +359,18 @@ fn prepend_sys_path(py: Python<'_>, dir: &Path) -> Result<Vec<String>, PythonLoa
         .clone();
 
     let mut added = Vec::new();
-    let candidates: Vec<PathBuf> = vec![dir.join("vendor"), dir.to_path_buf()];
-
-    for candidate in candidates.into_iter().rev() {
+    for candidate in [dir.to_path_buf(), dir.join("vendor")] {
         let s = candidate.to_string_lossy().into_owned();
-        let already_present = path.iter().any(|item| {
-            item.extract::<String>()
-                .map(|existing| existing == s)
-                .unwrap_or(false)
-        });
-        if !already_present {
-            debug!(path = %s, "prepending to sys.path");
-            path.insert(0, &s)
-                .map_err(|e| import_failure("sys.path.insert", e))?;
+        let mut present = false;
+        while path.contains(&s).unwrap_or(false) {
+            present = true;
+            path.call_method1("remove", (&s,))
+                .map_err(|e| import_failure("sys.path.remove", e))?;
+        }
+        debug!(path = %s, "at the front of sys.path");
+        path.insert(0, &s)
+            .map_err(|e| import_failure("sys.path.insert", e))?;
+        if !present {
             added.push(s);
         }
     }
