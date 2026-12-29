@@ -35,6 +35,7 @@ wasm = [
     # depends on tokio with these features, so this adds no new tree.
     "dep:tokio",
     "tokio/rt-multi-thread",
+    "dep:sha2",
 ]
 # WASI 0.3 for WASM components (FIDIUS-T-0212, FIDIUS-A-0012): load a WASI 0.3
 # component and call its async exports with wasmtime's concurrent call API,
@@ -69,6 +70,8 @@ pyo3 = { workspace = true, optional = true }
 # Component Model runtime for the wasm backend. `component-model` + `cranelift`
 # are on by default; we keep defaults for JIT + AOT (.cwasm) support.
 wasmtime = { version = "51", optional = true }
+# The key of a compiled component. `fidius-core` has it too.
+sha2 = { workspace = true, optional = true }
 # WASI host implementation. Std-built components import wasi:cli/io/clocks/filesystem
 # even when unused, so the sandbox provides WASI with a zero-grant WasiCtx rather
 # than an empty Linker (FIDIUS-T-0102 finding; capability allow-list in T-0104).

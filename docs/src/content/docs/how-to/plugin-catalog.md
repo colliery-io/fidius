@@ -56,9 +56,10 @@ use fidius::catalog::{Catalog, FileBlobStore, FileIndex};
 
 let catalog = Catalog::builder()
     .namespace("acme") // the tenant; one fixed name is fine
+    // The storage. For Postgres or an object store, change these two lines.
     .index(FileIndex::new(dir.join("index")))
     .blobs(FileBlobStore::new(dir.join("blobs")))
-    .cache(dir.join("cache")) // on each host, for this user only
+    .cache(cache) // on each machine, for this user only
     .author_keys([author_key]) // who may sign packages
     .builder_keys([builder_key]) // who may sign compiled libraries
     .build()?;
@@ -79,8 +80,6 @@ let catalog = Catalog::builder()
 ## Publish a package
 
 ```rust
-use fidius::catalog::NewBuild;
-
 // The type of your `[metadata]`: a package that does not match is refused.
 #[derive(serde::Deserialize)]
 struct Metadata {
@@ -88,18 +87,9 @@ struct Metadata {
     category: String,
 }
 
-let published = catalog
-    .publish_folder::<Metadata>(package, Some(&author))
-    .await?;
-
-// A Rust package also needs a library for each platform.
-let build = NewBuild::for_this_platform(std::fs::read(library)?, published.digest);
 catalog
-    .add_build("smoke", "1.0.0", build, Some(&builder))
+    .publish_folder::<Metadata>(package, Some(author))
     .await?;
-
-// Until this, a load that names no version does not give the new one.
-catalog.activate("smoke", "1.0.0").await?;
 ```
 
 `publish_folder` copies the folder, adds the Python dependencies, signs and packs.
@@ -118,41 +108,76 @@ A published version does not change. The same content again succeeds and does
 nothing. Other content for the same version fails. A version that you remove stays
 used: nobody can publish it again.
 
-### Compile on a different machine
+A new version is not active. `catalog.activate("text-tools", "1.0.0")` makes it the one
+that `load` gives.
 
-A Rust package needs a library for each platform and fidius ABI version. The
-catalog does not compile. The builder does these steps:
+## Compile a Rust plugin
 
-1. Call `catalog.fetch(package, version, folder)`. It verifies the signature of the
-   author and gives the source.
-2. Compile the source.
-3. Call `add_build` with the library and the digest that `fetch` gave.
+The author publishes **source**. A **builder** compiles it. The version then has the
+package and one library for each platform. A host only loads the library: it never
+compiles, and needs no Rust. Python and WASM packages do not need this step.
 
-You can add a build to a version that is already published.
+```rust
+catalog.build("text-tools", version, Some(builder)).await?;
+```
+
+The builder can be the author, a CI job or a build service. It needs cargo, and its key
+must be in the `builder_keys` of the hosts. `build` does these steps:
+
+1. It fetches the source and verifies the signature of the author.
+2. It runs `cargo build --release`. With a `Cargo.lock` in the package, it uses
+   exactly those versions.
+3. It loads the library once, as a check.
+4. It signs the library and adds it to the version.
+
+**A build runs code of the author** and of each dependency. Do not run it on a
+production host: use a CI job or a container. That code can read a key that is in the
+process. To keep the key away from it, give `build` a `Signer` for a key service.
+
+- You can add a build to a version that is already published. When the version has a
+  build for this platform, `build` does nothing.
+- The library is for the platform and the fidius version of the builder. For a
+  different platform, run the builder there.
+- Before the first build, a load fails and says which builds the version has.
+- To compile in your own way, use `fetch` and `add_build`.
+
+## Use it on different machines
+
+The author, the builder and the hosts can be different machines. They share only the
+storage:
+
+| | On each machine | Shared |
+|---|---|---|
+| The index and the blob store | | Yes |
+| The namespace and the public keys | The same values in the settings | |
+| The private keys | Only on the machine that signs | |
+| The cache | Its own folder. Do not share it between machines | |
+
+- Use Postgres or an object store. Local folders are for one machine. They work on a
+  shared drive only if it supports file locks.
+- Machines can have different platforms. Each host takes the library for its own.
+- A change is one step in the storage: each machine sees all of it or nothing. The next
+  `load` sees it. A plugin that is loaded stays as it is.
 
 ## Load a plugin
 
 ```rust
 use fidius::LoadOptions;
-use test_plugin_smoke::{CalculatorClient, GreetConfig, GreeterClient};
 
-// The active version. `package@version::Plugin` names a version, and one
-// plugin of a package that has several.
-let calculator: CalculatorClient = catalog.load("smoke::BasicCalculator").await?;
-let sum = calculator.add_direct(&3, &7)?;
+// The macro makes `TextFilterClient` from your interface. The name is
+// `package::Plugin`; a package with one plugin needs only `package`.
+let shout: TextFilterClient = catalog.load("text-tools::Shout").await?;
+let loud = shout.apply(&"hello".to_string())?;
 
 // With a config. `LoadOptions` also has WASM grants, an egress policy and
 // host functions.
-let config = GreetConfig {
-    greeting: "Hello".into(),
+let config = PrefixConfig {
+    prefix: "> ".into(),
 };
-let greeter: GreeterClient = catalog
-    .load_with(
-        "smoke@1.0.0::ConfiguredGreeter",
-        LoadOptions::new().config(&config),
-    )
+let prefix: TextFilterClient = catalog
+    .load_with("text-tools::Prefix", LoadOptions::new().config(&config))
     .await?;
-let text = greeter.greet(&"Ada".to_string())?;
+let quoted = prefix.apply(&"hello".to_string())?;
 ```
 
 The name is `package@version::Plugin`:
@@ -169,8 +194,9 @@ the files in the cache again.
 - **WASM**: a load gives each capability that the author asked for. Name the ones that
   you allow: `LoadOptions::new().grants(["http"])`, or `grants([] as [&str; 0])` for
   none.
-- **WASM**: each load compiles the component, so keep the client. The catalog does
-  not use a precompiled `.cwasm`, because the sandbox does not hold it.
+- **WASM**: the first load in a process compiles the component. A later load, also with
+  other options, makes a new instance from it. The catalog does not use a precompiled
+  `.cwasm`, because the sandbox does not hold it.
 - **Python**: a process can load one version of a package. To load a different one,
   restart the process. The error names both versions.
 
@@ -178,7 +204,6 @@ the files in the cache again.
 
 ```rust
 use fidius::catalog::Versioning;
-use test_plugin_smoke::CalculatorClient;
 
 // Whole numbers in place of semver, and each one higher than the last.
 catalog
@@ -186,7 +211,7 @@ catalog
     .await?;
 
 // The highest version, active or not.
-let calculator: CalculatorClient = catalog.load_latest("smoke::BasicCalculator").await?;
+let shout: TextFilterClient = catalog.load_latest("text-tools::Shout").await?;
 ```
 
 | Rule | Versions | Latest |
@@ -212,20 +237,19 @@ plugins and shares them:
 
 ```rust
 use fidius::catalog::{CatalogManager, PluginManager, Unloaded};
-use test_plugin_smoke::CalculatorClient;
 
 let plugins = CatalogManager::new(catalog);
 let first = plugins
-    .load::<CalculatorClient>("smoke::BasicCalculator")
+    .load::<TextFilterClient>("text-tools::Shout")
     .await?;
 // The same client, from any part of the host.
 let second = plugins
-    .load::<CalculatorClient>("smoke::BasicCalculator")
+    .load::<TextFilterClient>("text-tools::Shout")
     .await?;
 assert!(std::sync::Arc::ptr_eq(&first, &second));
 
 // The plugin is freed when the last client drops.
-let unloaded = plugins.unload("smoke::BasicCalculator").await?;
+let unloaded = plugins.unload("text-tools").await?;
 assert_eq!(unloaded, Unloaded::Released);
 ```
 
@@ -240,7 +264,7 @@ assert_eq!(unloaded, Unloaded::Released);
 | Runtime | After the last client drops |
 |---|---|
 | Native | The async runtime of the plugin stops, and the library unloads. The drop waits for this, so do it off the async threads. macOS keeps the library in memory |
-| WASM | The instance and its memory are freed |
+| WASM | The instance and its memory are freed. The compiled code can stay for a later load |
 | Python | The modules stay until the process ends. The unload gives `NeedsRestart` |
 
 `CatalogManager` implements the trait `PluginManager`. Write your code for any

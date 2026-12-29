@@ -37,8 +37,8 @@ my host". This page says how the catalog answers it, and what it does not cover.
 `build.json` names the package, the version, the platform, the fidius ABI version,
 and the digests of the source and of the library. The builder says with its
 signature that it verified the source and compiled this library from it. A host
-cannot check that. `fetch` verifies the source for the builder; `add_build` does not
-know if the builder used it.
+cannot check that. `Catalog::build` does it in the right order. A builder that uses
+`add_build` must do it itself.
 
 The two lists are separate. The key of an author cannot sign native code, unless you
 put it in both lists.
@@ -119,7 +119,8 @@ signature does not cover it. After the first load of a Python package from the
 catalog, the interpreter of the host writes no bytecode.
 
 **No precompiled WASM.** A `.cwasm` is native code that the sandbox does not hold. The
-catalog ignores it and compiles the component at each load.
+catalog ignores it. The host compiles the component itself, and keeps the last 32 results in
+the memory of the process. So the first load in a process is slower.
 
-**Hashes at each load.** The host reads and hashes all files of the plugin each time.
-Keep the client, or use `CatalogManager`.
+**Hashes at each load.** The host reads and hashes all files of the plugin each time,
+also when the component is compiled already. Keep the client, or use `CatalogManager`.

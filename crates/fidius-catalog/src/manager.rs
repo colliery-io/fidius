@@ -101,7 +101,8 @@ pub trait PluginManager: Send + Sync {
     ///   The drop waits for that, so do it off the async threads. The system can
     ///   keep the library in memory; macOS always does. Then a load of the same
     ///   file with other host functions fails.
-    /// - WASM: the instance and its memory are freed.
+    /// - WASM: the instance and its memory are freed. The compiled code can stay
+    ///   for a later load: the process keeps the last 32 components.
     /// - Python: nothing. The modules stay until the process ends.
     ///
     /// When the caller drops the future before its end, the plugin can be
