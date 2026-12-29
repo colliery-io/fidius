@@ -81,6 +81,9 @@
   `fidius` facade, off by default (FIDIUS-T-0237): the catalog is in
   `fidius::catalog`. The docs have a how-to page and a page about its trust model,
   and `examples/11_catalog` shows it.
+- A WASM component compiles once in a process (FIDIUS-T-0259). A later load of the
+  same component, also with another config or other grants, makes a new instance from
+  the compiled code. The process keeps the 32 components that were used last.
 - `fidius_core::package::prepare_package`, the step that adds the Python
   dependencies, to call before a sign. Also `is_signed` and `PackChange`.
 

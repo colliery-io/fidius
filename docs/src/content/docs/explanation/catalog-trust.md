@@ -119,7 +119,8 @@ signature does not cover it. After the first load of a Python package from the
 catalog, the interpreter of the host writes no bytecode.
 
 **No precompiled WASM.** A `.cwasm` is native code that the sandbox does not hold. The
-catalog ignores it and compiles the component at each load.
+catalog ignores it. The host compiles the component itself, once in each process, and
+keeps the result in memory only. So the first load in a process is slower.
 
-**Hashes at each load.** The host reads and hashes all files of the plugin each time.
-Keep the client, or use `CatalogManager`.
+**Hashes at each load.** The host reads and hashes all files of the plugin each time,
+also when the component is compiled already. Keep the client, or use `CatalogManager`.

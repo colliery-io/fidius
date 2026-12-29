@@ -169,8 +169,9 @@ the files in the cache again.
 - **WASM**: a load gives each capability that the author asked for. Name the ones that
   you allow: `LoadOptions::new().grants(["http"])`, or `grants([] as [&str; 0])` for
   none.
-- **WASM**: each load compiles the component, so keep the client. The catalog does
-  not use a precompiled `.cwasm`, because the sandbox does not hold it.
+- **WASM**: the first load in a process compiles the component. A later load, also with
+  other options, makes a new instance from it. The catalog does not use a precompiled
+  `.cwasm`, because the sandbox does not hold it.
 - **Python**: a process can load one version of a package. To load a different one,
   restart the process. The error names both versions.
 
@@ -240,7 +241,7 @@ assert_eq!(unloaded, Unloaded::Released);
 | Runtime | After the last client drops |
 |---|---|
 | Native | The async runtime of the plugin stops, and the library unloads. The drop waits for this, so do it off the async threads. macOS keeps the library in memory |
-| WASM | The instance and its memory are freed |
+| WASM | The instance and its memory are freed. The compiled code can stay for a later load |
 | Python | The modules stay until the process ends. The unload gives `NeedsRestart` |
 
 `CatalogManager` implements the trait `PluginManager`. Write your code for any

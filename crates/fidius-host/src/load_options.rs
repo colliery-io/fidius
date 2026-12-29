@@ -207,8 +207,8 @@ impl LoadOptions {
     ///
     /// - Python: the interpreter writes no bytecode (`__pycache__`) from now
     ///   on, for the whole process.
-    /// - WASM: the host compiles the component. It does not use a precompiled
-    ///   `.cwasm`, which is native code that the sandbox does not hold.
+    /// - WASM: the host compiles the component, once in a process. It does not
+    ///   use a precompiled `.cwasm`, which is native code that the sandbox does not hold.
     /// - Native: no effect.
     pub fn sealed(mut self) -> Self {
         self.sealed = true;
