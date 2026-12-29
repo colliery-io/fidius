@@ -451,6 +451,7 @@ pub fn package_digest(dir: &Path) -> Result<[u8; 32], PackageError> {
 }
 
 /// Recursively collect file paths relative to `root`, skipping excluded dirs/files.
+// `refuse_uncovered` in `fidius-catalog` must refuse each thing that this skips.
 fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), PackageError> {
     let entries = std::fs::read_dir(dir)?;
     for entry in entries {
@@ -722,8 +723,9 @@ pub fn pack_package(dir: &Path, output: Option<&Path>) -> Result<PackResult, Pac
 ///
 /// This function validates every archive entry before extracting and rejects
 /// archives containing: path-traversal components (`..`), absolute paths,
-/// symlinks, hardlinks, more than 10,000 entries, or a cumulative declared
-/// decompressed size exceeding 500 MB or 10× the compressed archive size.
+/// symlinks, hardlinks, more than 10,000 entries, a cumulative decompressed
+/// size exceeding 500 MB or 10× the compressed archive size, or anything beside
+/// the package directory.
 ///
 /// Extraction is staged inside a temporary directory under `dest` and the
 /// package directory is moved into place atomically on success. If validation
@@ -733,6 +735,31 @@ pub fn pack_package(dir: &Path, output: Option<&Path>) -> Result<PackResult, Pac
 /// [`unpack_package_with_options`].
 pub fn unpack_package(archive: &Path, dest: &Path) -> Result<PathBuf, PackageError> {
     unpack_package_with_options(archive, dest, &UnpackOptions::default())
+}
+
+/// What `tar` can need for an entry beside its content: the header, a long
+/// name or a PAX record with its own header, and the padding of each.
+const ENTRY_OVERHEAD: u64 = 4096;
+
+/// Fails when `inner` gives more bytes than `left`.
+struct Limited<R> {
+    inner: R,
+    left: u64,
+}
+
+impl<R: std::io::Read> std::io::Read for Limited<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buffer)?;
+        match self.left.checked_sub(read as u64) {
+            Some(left) => self.left = left,
+            None => {
+                return Err(std::io::Error::other(
+                    "it unpacks to more bytes than the limit",
+                ))
+            }
+        }
+        Ok(read)
+    }
 }
 
 /// Extract a `.fid` archive with caller-provided safety limits.
@@ -752,7 +779,18 @@ pub fn unpack_package_with_options(
     })?;
     let compressed_size = file.metadata().map(|m| m.len()).unwrap_or(0);
 
-    let decoder = BzDecoder::new(file);
+    let ratio_cap = compressed_size.saturating_mul(options.max_ratio);
+    let mut stream_cap = options.max_decompressed;
+    if options.max_ratio > 0 {
+        stream_cap = stream_cap.min(ratio_cap);
+    }
+    // `tar` reads a long name or a PAX record into memory before it gives the
+    // entry, so the limits below come too late for them.
+    let headers = u64::from(options.max_entries).saturating_mul(ENTRY_OVERHEAD);
+    let decoder = Limited {
+        inner: BzDecoder::new(file),
+        left: stream_cap.saturating_add(headers),
+    };
     let mut tar = tar::Archive::new(decoder);
 
     // Stage extraction inside `dest` so a failed or rejected archive leaves
@@ -761,7 +799,6 @@ pub fn unpack_package_with_options(
     let staging = tempfile::TempDir::new_in(dest).map_err(PackageError::Io)?;
     let staging_path = staging.path();
 
-    let ratio_cap = compressed_size.saturating_mul(options.max_ratio);
     let mut total: u64 = 0;
     let mut count: u32 = 0;
 
@@ -819,11 +856,9 @@ pub fn unpack_package_with_options(
             }
         }
 
-        // 3. Enforce cumulative declared-size budget. Tar's own parsing
-        // enforces that actual entry bytes match the declared header size,
-        // so trusting the header here is safe against bomb archives.
-        let declared = entry.header().size().unwrap_or(0);
-        total = total.saturating_add(declared);
+        // 3. Enforce the cumulative size budget. Not with the size in the
+        // header: a PAX record can give a different one, and `tar` uses that.
+        total = total.saturating_add(entry.size());
         if total > options.max_decompressed {
             return Err(PackageError::SizeLimitExceeded {
                 limit: options.max_decompressed,
@@ -843,21 +878,41 @@ pub fn unpack_package_with_options(
         entry.unpack_in(staging_path).map_err(|e| {
             PackageError::ArchiveError(format!("failed to extract entry '{}': {e}", path.display()))
         })?;
+        // A read-only directory takes no more entries, and cannot be deleted.
+        #[cfg(unix)]
+        if entry_type.is_dir() {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = staging_path.join(&path);
+            let mode = std::fs::metadata(&dir)
+                .map_err(PackageError::Io)?
+                .permissions()
+                .mode();
+            std::fs::set_permissions(&dir, PermissionsExt::from_mode(mode | 0o700))
+                .map_err(PackageError::Io)?;
+        }
     }
 
     // Find the top-level package directory inside staging.
-    let mut pkg_dir_staging: Option<PathBuf> = None;
-    for entry in std::fs::read_dir(staging_path).map_err(PackageError::Io)? {
-        let entry = entry.map_err(PackageError::Io)?;
-        let path = entry.path();
-        if path.is_dir() && path.join("package.toml").exists() {
-            pkg_dir_staging = Some(path);
-            break;
-        }
+    let items = std::fs::read_dir(staging_path)
+        .and_then(|items| {
+            items
+                .map(|item| Ok(item?.path()))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(PackageError::Io)?;
+    let pkg_dir_staging = items
+        .iter()
+        .find(|path| path.join("package.toml").exists())
+        .ok_or_else(|| {
+            PackageError::InvalidArchive("archive does not contain a package.toml".to_string())
+        })?;
+    // With two packages, which one a host takes would depend on the order that
+    // its file system gives.
+    if items.len() > 1 {
+        return Err(PackageError::InvalidArchive(
+            "archive has something beside the directory of the package".to_string(),
+        ));
     }
-    let pkg_dir_staging = pkg_dir_staging.ok_or_else(|| {
-        PackageError::InvalidArchive("archive does not contain a package.toml".to_string())
-    })?;
 
     // Atomically move the validated package directory to its final location
     // inside `dest`. If a directory with the same name already exists it is
@@ -872,7 +927,7 @@ pub fn unpack_package_with_options(
     if final_path.exists() {
         std::fs::remove_dir_all(&final_path).map_err(PackageError::Io)?;
     }
-    std::fs::rename(&pkg_dir_staging, &final_path).map_err(PackageError::Io)?;
+    std::fs::rename(pkg_dir_staging, &final_path).map_err(PackageError::Io)?;
 
     // `staging` TempDir drops here; any residual files are cleaned up.
     Ok(final_path)
@@ -1576,6 +1631,105 @@ mod tests {
             matches!(err, PackageError::SizeLimitExceeded { .. }),
             "expected SizeLimitExceeded, got: {err:?}"
         );
+    }
+
+    /// The error of an archive that must leave nothing in the folder.
+    fn refused(archive: &Path) -> PackageError {
+        let extract = TempDir::new().unwrap();
+        let err = unpack_package(archive, extract.path()).unwrap_err();
+        assert_eq!(std::fs::read_dir(extract.path()).unwrap().count(), 0);
+        err
+    }
+
+    /// `tar` uses the size of a PAX record in place of the one in the header.
+    #[test]
+    fn unpack_counts_the_size_of_a_pax_record() {
+        let out = TempDir::new().unwrap();
+        let archive = out.path().join("pax.fid");
+        let size: u64 = 600 * 1024 * 1024;
+        let file = std::fs::File::create(&archive).unwrap();
+        let mut tar = tar::Builder::new(BzEncoder::new(file, Compression::best()));
+        let text = size.to_string();
+        tar.append_pax_extensions([("size", text.as_bytes())])
+            .unwrap();
+        append_regular(&mut tar, "pkg/bomb.bin", b"");
+        // The content of the record size, as raw blocks.
+        std::io::copy(&mut std::io::repeat(0).take(size), tar.get_mut()).unwrap();
+        tar.into_inner().unwrap().finish().unwrap();
+        assert!(archive.metadata().unwrap().len() < 10_000);
+
+        let err = refused(&archive);
+        assert!(
+            matches!(err, PackageError::SizeLimitExceeded { actual, .. } if actual == size),
+            "{err:?}"
+        );
+    }
+
+    /// `tar` reads a long name into memory before it gives the entry.
+    #[test]
+    fn unpack_limits_a_long_name() {
+        let out = TempDir::new().unwrap();
+        let archive = out.path().join("name.fid");
+        let size: u64 = 600 * 1024 * 1024;
+        let file = std::fs::File::create(&archive).unwrap();
+        let mut tar = tar::Builder::new(BzEncoder::new(file, Compression::best()));
+        let mut header = Header::new_gnu();
+        header.set_path("././@LongLink").unwrap();
+        header.set_size(size);
+        header.set_entry_type(EntryType::GNULongName);
+        header.set_cksum();
+        tar.append(&header, std::io::repeat(b'a').take(size))
+            .unwrap();
+        append_regular(&mut tar, "x", b"");
+        tar.into_inner().unwrap().finish().unwrap();
+
+        let err = refused(&archive).to_string();
+        assert!(err.contains("more bytes than the limit"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unpack_takes_a_read_only_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let archive_of = |manifest: &'static str| {
+            let out = TempDir::new().unwrap();
+            build_archive(&out.path().join("a.fid"), |tar| {
+                for dir in ["pkg/", "pkg/sub/"] {
+                    let mut header = Header::new_gnu();
+                    header.set_path(dir).unwrap();
+                    header.set_size(0);
+                    header.set_mode(0o555);
+                    header.set_entry_type(EntryType::Directory);
+                    header.set_cksum();
+                    tar.append(&header, std::io::empty()).unwrap();
+                }
+                append_regular(tar, "pkg/sub/file", b"x");
+                append_regular(tar, manifest, b"[package]");
+            });
+            out
+        };
+        let out = archive_of("pkg/package.toml");
+        let extract = TempDir::new().unwrap();
+        let dir = unpack_package(&out.path().join("a.fid"), extract.path()).unwrap();
+        let mode = dir.join("sub").metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+        // A refused one leaves nothing.
+        refused(&archive_of("pkg/other.toml").path().join("a.fid"));
+    }
+
+    #[test]
+    fn unpack_refuses_something_beside_the_package() {
+        let manifest = b"[package]\nname = \"a\"\n";
+        for other in ["b/package.toml", "loose.txt", "b/file"] {
+            let out = TempDir::new().unwrap();
+            let archive = out.path().join("two.fid");
+            build_archive(&archive, |tar| {
+                append_regular(tar, "a/package.toml", manifest);
+                append_regular(tar, other, manifest);
+            });
+            let err = refused(&archive).to_string();
+            assert!(err.contains("beside the directory"), "{other}: {err}");
+        }
     }
 
     #[test]

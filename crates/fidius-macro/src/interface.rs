@@ -620,6 +620,8 @@ fn generate_client(ir: &InterfaceIR) -> TokenStream {
     let client_name = format_ident!("{}Client", trait_name);
     let crate_path = &ir.attrs.crate_path;
     let companion_mod = format_ident!("__fidius_{}", trait_name);
+    let py_descriptor = format_ident!("{}_PYTHON_DESCRIPTOR", trait_name);
+    let wasm_descriptor = format_ident!("{}_WASM_DESCRIPTOR", trait_name);
     let layout_name = format_ident!("{}_LAYOUT", trait_name);
 
     let methods: Vec<TokenStream> = ir
@@ -802,6 +804,24 @@ fn generate_client(ir: &InterfaceIR) -> TokenStream {
             }
 
             #(#methods)*
+        }
+
+        #[cfg(feature = "host")]
+        impl #crate_path::TypedClient for #client_name {
+            fn interface() -> #crate_path::PluginInterface {
+                #crate_path::PluginInterface::new(
+                    &#companion_mod::#layout_name,
+                    &#companion_mod::#py_descriptor,
+                    &#companion_mod::#wasm_descriptor,
+                )
+            }
+
+            fn from_handle(
+                handle: #crate_path::PluginHandle,
+            ) -> ::std::result::Result<Self, #crate_path::LoadError> {
+                // The method of the type, which checks the plugin.
+                #client_name::from_handle(handle)
+            }
         }
     }
 }

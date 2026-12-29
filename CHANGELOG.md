@@ -2,11 +2,17 @@
 
 # Changelog
 
-## 0.7.0 — a host refuses a plugin that it cannot call safely
+## 0.7.0 — the plugin catalog, and a host refuses a plugin that it cannot call safely
 
 A native plugin could run the wrong method, or end the host process, with no
 error. This release closes the known cases (FIDIUS-T-0240, FIDIUS-T-0242,
 FIDIUS-T-0243). It also fixes signed packages and optional methods.
+
+New: the plugin catalog (COLLIERY-I-0738). A host publishes, stores, verifies and
+loads plugins from authors, with one call for native, Python and WASM plugins. It is
+off by default: turn on the feature `catalog` of `fidius`. See
+[Publish and Load Plugins with the Catalog](docs/src/content/docs/how-to/plugin-catalog.md)
+and [The Trust Model of the Catalog](docs/src/content/docs/explanation/catalog-trust.md).
 
 To upgrade:
 
@@ -38,6 +44,44 @@ To upgrade:
   `ConfigRefused`. A `match` with no `_` arm needs them. `PythonLoadError` has one,
   `ModuleFromElsewhere`.
 
+### Added: the plugin catalog
+
+- The features `catalog`, `catalog-postgres` and `catalog-object-store` of the
+  `fidius` facade, off by default (FIDIUS-T-0237): the catalog is in
+  `fidius::catalog`. The docs have a how-to page and a page about its trust model,
+  and `examples/11_catalog` shows it.
+- The crate `fidius-catalog` (FIDIUS-T-0230): names, entries, the storage traits `CatalogIndex` and
+  `BlobStore`, a backend in local folders, and a test suite for a backend that
+  a host writes (feature `testing`).
+- `fidius_catalog::Catalog` lists the plugins of a namespace, changes the active
+  version, removes a version, and prunes unused bytes from the store and from
+  the local cache (FIDIUS-T-0234).
+- The feature `postgres` of `fidius-catalog`: the index and the bytes in
+  Postgres, and the migration for their tables (FIDIUS-T-0235). It takes a
+  `deadpool-diesel` 0.7 pool.
+- The feature `object-store` of `fidius-catalog`: the index and the bytes in S3,
+  Google Cloud Storage, Azure or another object store (FIDIUS-T-0236). The host
+  gives an `object_store` 0.14 client.
+- The trust rules of the catalog (FIDIUS-T-0231, FIDIUS-A-0014): the key lists
+  `author_keys` and `builder_keys`, `allow_unsigned` for development, the signed
+  `build.json`, and the trait `Signer` for a key in a key service.
+- Version rules for each package in the catalog (FIDIUS-T-0257): `semver`, the
+  default, or `increasing` whole numbers, with `Catalog::set_versioning`. A
+  strict package takes only a version that is higher than each earlier one. A
+  removed version stays used: no publish can use it again.
+- `Catalog::publish_folder` and `publish_archive` publish a package, and
+  `add_build` adds a library that a builder compiled to a published version
+  (FIDIUS-T-0232). `Catalog::fetch` gives a builder the verified source.
+- `Catalog::load` and `load_with` load a plugin of any runtime by name, and give
+  its typed client (FIDIUS-T-0233): `catalog.load("blur@1.2.0::BoxBlur")`. Each
+  load verifies the files in the local cache again. `load_latest` loads the
+  highest version. The features `python` and `wasm` of `fidius-catalog` turn on
+  the runtimes. Also `LoadOptions::sealed`, for a host that verifies the files
+  that it loads.
+- The trait `PluginManager` and its implementation `CatalogManager`
+  (FIDIUS-T-0258): load, load the latest and unload plugins by name. The parts of
+  a host share one client of a plugin.
+
 ### Added
 
 - The `fidius` facade exports `WitType` (FIDIUS-T-0252). A WASM plugin with its
@@ -53,11 +97,23 @@ To upgrade:
   and `PluginLibrary` and the modules `package` and `signing` (feature `host`)
   (FIDIUS-T-0239). A host needs no direct dependency on `fidius-host` for them.
   `fidius_host::package` exports `PackageError` and `PackageManifest`.
+- `PluginHost::load_path` loads one plugin from an exact path, on any runtime,
+  with `LoadOptions`: config, WASM grants, egress policy and host functions
+  (FIDIUS-T-0228). It does not verify signatures: the caller does. Also new:
+  `PluginInterface`, `HostFunctions` and the generated
+  `<Trait>Binding::functions`.
+- The trait `TypedClient` (FIDIUS-T-0229). `#[plugin_interface]` implements it
+  for each generated client. It gives the interface of the client, and makes
+  the client from a `PluginHandle`.
 - `fidius_core::package::prepare_package`, the step that adds the Python
   dependencies, to call before a sign. Also `is_signed` and `PackChange`.
 
 ### Fixed
 
+- **An archive could unpack to more than the size limits** (FIDIUS-T-0232). The
+  size in a PAX record, or a very long name, was not counted, so a small `.fid`
+  could fill the disk or the memory. `unpack_package` also refuses an archive
+  with something beside the folder of the package.
 - **A Python plugin could run the code of another package** (FIDIUS-T-0254). When
   the entry modules of two packages had the same name, the second plugin ran the
   code of the first, with no error. This was also so for a new version of a
@@ -152,6 +208,14 @@ Rust API changes, with those in Removed and Changed:
   Those are now in its `skipped` list, and so is an I/O error of a check of a
   signature, which stopped the load before. `load_wasm` and `load_python` do not
   change. A `match` that lists every variant does not compile.
+- New variants of `LoadError`: `PluginNameRequired`, `PluginNotInPackage`,
+  `NotLoadable`, `UnsupportedOption`, `RuntimeNotEnabled` and
+  `PythonModuleTaken`. Only `load_path` gives them. New variant `PythonLoadError::ModuleFromElsewhere`. A `match` that
+  lists every variant does not compile.
+- `unpack_package` refuses an archive with something beside the folder of the
+  package. `fidius package pack` never makes one.
+- A second bind of the same host-function table to one library now succeeds. It
+  gave `HostBindFailed` before. A different table still fails.
 
 ## 0.6.1 — extra CA roots for wasi:http (FIDIUS-T-0221)
 

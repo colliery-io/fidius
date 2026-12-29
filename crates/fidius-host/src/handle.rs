@@ -131,10 +131,18 @@ impl PluginHandle {
     ) -> Result<Self, LoadError> {
         let cfg = fidius_core::wire::serialize(config)
             .map_err(|e| LoadError::ConfigSerialization(e.to_string()))?;
+        Self::from_loaded_with_config(plugin, &cfg)
+    }
+
+    /// Like [`Self::configure_from_loaded`], with a config that is serialized
+    /// already. Empty bytes: no config.
+    pub(crate) fn from_loaded_with_config(
+        plugin: crate::loader::LoadedPlugin,
+        cfg: &[u8],
+    ) -> Result<Self, LoadError> {
+        let executor = CdylibExecutor::from_loaded_with_config(plugin, cfg)?;
         Ok(Self {
-            backend: Backend::Cdylib(Arc::new(CdylibExecutor::from_loaded_with_config(
-                plugin, &cfg,
-            )?)),
+            backend: Backend::Cdylib(Arc::new(executor)),
         })
     }
 
@@ -186,20 +194,6 @@ impl PluginHandle {
         &self,
         expected: &fidius_core::descriptor::InterfaceLayout,
     ) -> Result<(), LoadError> {
-        let info = self.info();
-        if info.interface_name != expected.name {
-            return Err(LoadError::InterfaceNameMismatch {
-                plugin: info.name.clone(),
-                got: info.interface_name.clone(),
-                expected: expected.name.to_string(),
-            });
-        }
-        if info.interface_hash != expected.hash {
-            return Err(LoadError::InterfaceHashMismatch {
-                got: info.interface_hash,
-                expected: expected.hash,
-            });
-        }
         let ids = match &self.backend {
             Backend::Cdylib(e) => e.method_ids(),
             #[cfg(feature = "python")]
@@ -207,14 +201,7 @@ impl PluginHandle {
             #[cfg(feature = "wasm")]
             Backend::Wasm(_) => None,
         };
-        match ids.and_then(|ids| expected.first_moved(ids)) {
-            Some((index, method)) => Err(LoadError::MethodMoved {
-                plugin: info.name.clone(),
-                method: method.to_string(),
-                index,
-            }),
-            None => Ok(()),
-        }
+        check_layout(self.info(), ids, expected)
     }
 
     /// Call a plugin method by vtable index.
@@ -596,6 +583,36 @@ impl PluginHandle {
             #[cfg(feature = "wasm")]
             Backend::Wasm(_) => Vec::new(),
         }
+    }
+}
+
+/// The check of [`PluginHandle::check_interface`]. `ids`: the methods of a
+/// native plugin, by their place.
+pub(crate) fn check_layout(
+    info: &PluginInfo,
+    ids: Option<&[u64]>,
+    expected: &fidius_core::descriptor::InterfaceLayout,
+) -> Result<(), LoadError> {
+    if info.interface_name != expected.name {
+        return Err(LoadError::InterfaceNameMismatch {
+            plugin: info.name.clone(),
+            got: info.interface_name.clone(),
+            expected: expected.name.to_string(),
+        });
+    }
+    if info.interface_hash != expected.hash {
+        return Err(LoadError::InterfaceHashMismatch {
+            got: info.interface_hash,
+            expected: expected.hash,
+        });
+    }
+    match ids.and_then(|ids| expected.first_moved(ids)) {
+        Some((index, method)) => Err(LoadError::MethodMoved {
+            plugin: info.name.clone(),
+            method: method.to_string(),
+            index,
+        }),
+        None => Ok(()),
     }
 }
 

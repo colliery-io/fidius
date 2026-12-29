@@ -6,6 +6,7 @@ members = [
     "crates/fidius-core",
     "crates/fidius-macro",
     "crates/fidius-host",
+    "crates/fidius-catalog",
     "crates/fidius-cli",
     "crates/fidius",
     "crates/fidius-test",

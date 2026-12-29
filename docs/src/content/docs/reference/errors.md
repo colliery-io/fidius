@@ -32,6 +32,11 @@ pub enum LoadError {
     SignatureRequired { path: String },
     PluginNotFound { name: String },
     PluginNotVerified { name: String, skipped: Vec<LoadError> },
+    PluginNameRequired { path: String, available: Vec<String> },
+    PluginNotInPackage { path: String, name: String, available: Vec<String> },
+    NotLoadable { path: String, reason: String },
+    UnsupportedOption { option: &'static str, runtime: &'static str },
+    RuntimeNotEnabled { runtime: &'static str, feature: &'static str },
     ConfigRefused { name: String },
     LibLoading(libloading::Error),
     Io(std::io::Error),
@@ -208,6 +213,18 @@ plugin '{name}' not found in a verified library; skipped: {reasons}
 | **Fields** | `name: String`, `skipped: Vec<LoadError>` -- a `SignatureRequired` or `SignatureInvalid` for each skipped library, or an `Io` when a file could not be read. Each one has the path in its text. |
 | **Resolution** | Find the library of the plugin in the list, and sign it with a trusted key. If it is not in the list, check the plugin name. |
 
+#### Errors of `load_path`
+
+Only `PluginHost::load_path` gives these.
+
+| Variant | Trigger | Resolution |
+|---|---|---|
+| `PluginNameRequired` | The library has several plugins, and the call names none. | Name one of `available`. |
+| `PluginNotInPackage` | The library or package does not have the named plugin. | Use a name from `available`. |
+| `NotLoadable` | The path is a folder with no valid `package.toml`, the source of a Rust plugin, or a library with no plugins. | Give the path of a built library, or of a Python or WASM package. |
+| `UnsupportedOption` | The runtime of the plugin does not support an option of the load. | Remove the option. |
+| `RuntimeNotEnabled` | The host is built without the feature for this runtime. | Build the host with the `feature` in the error. |
+
 #### `ConfigRefused`
 
 ```
@@ -216,7 +233,7 @@ plugin '{name}' made no instance: it needs a config, the config has the wrong ty
 
 | | |
 |---|---|
-| **Trigger** | A native plugin gave no instance to `PluginHandle::from_loaded()`, `from_descriptor()`, `configure_from_loaded()` or `configure_in_process()`. |
+| **Trigger** | A native plugin gave no instance to `PluginHandle::from_loaded()`, `from_descriptor()`, `configure_from_loaded()` or `configure_in_process()`, or to `PluginHost::load_path`. |
 | **Fields** | `name: String`. |
 | **Resolution** | Give a config of the type that the plugin declares. If `configure` panicked, the message of the panic is on stderr. |
 

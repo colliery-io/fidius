@@ -89,6 +89,39 @@ pub enum LoadError {
         skipped: Vec<LoadError>,
     },
 
+    /// The library has several plugins, and the load names none of them.
+    #[error("{path} has several plugins; name one of: {}", .available.join(", "))]
+    PluginNameRequired {
+        path: String,
+        available: Vec<String>,
+    },
+
+    /// The library or package at an exact path does not have the plugin.
+    #[error("{path} has no plugin '{name}'; it has: {}", .available.join(", "))]
+    PluginNotInPackage {
+        path: String,
+        name: String,
+        available: Vec<String>,
+    },
+
+    /// The path is not a library or a package that a host can load.
+    #[error("cannot load {path}: {reason}")]
+    NotLoadable { path: String, reason: String },
+
+    /// The runtime of the plugin does not support an option of the load.
+    #[error("the load option '{option}' does not work for a {runtime} plugin")]
+    UnsupportedOption {
+        option: &'static str,
+        runtime: &'static str,
+    },
+
+    /// The host is built without the runtime of the plugin.
+    #[error("cannot load a {runtime} plugin: this host is built without the feature '{feature}'")]
+    RuntimeNotEnabled {
+        runtime: &'static str,
+        feature: &'static str,
+    },
+
     /// A native plugin made no instance (FIDIUS-T-0242).
     #[error(
         "plugin '{name}' made no instance: it needs a config, the config has the wrong type, \
@@ -107,6 +140,23 @@ pub enum LoadError {
     /// fidius-host public error enum type-clean across feature gates.
     #[error("python load failed: {0}")]
     PythonLoad(String),
+
+    /// Python would take the entry module of the package from another place
+    /// (FIDIUS-T-0254). Only `load_path` gives this; the other calls give
+    /// `PythonLoad`.
+    #[error(
+        "Python takes module '{module}' of the package at {package} from {loaded}. \
+         The Python plugins of a process share their modules: restart the process to load this \
+         package"
+    )]
+    PythonModuleTaken {
+        /// The entry module, or a parent of it.
+        module: String,
+        /// The package that does not load.
+        package: String,
+        /// Where Python has the module from.
+        loaded: String,
+    },
 
     /// WASM component loader failed (only produced with the `wasm` feature on).
     /// Wraps wasmtime/instantiation errors as a string to keep the public enum
