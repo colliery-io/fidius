@@ -745,6 +745,8 @@ const ENTRY_OVERHEAD: u64 = 4096;
 struct Limited<R> {
     inner: R,
     left: u64,
+    /// For the error.
+    limit: u64,
 }
 
 impl<R: std::io::Read> std::io::Read for Limited<R> {
@@ -753,9 +755,10 @@ impl<R: std::io::Read> std::io::Read for Limited<R> {
         match self.left.checked_sub(read as u64) {
             Some(left) => self.left = left,
             None => {
-                return Err(std::io::Error::other(
-                    "it unpacks to more bytes than the limit",
-                ))
+                return Err(std::io::Error::other(format!(
+                    "it unpacks to more bytes than the limit of {} bytes",
+                    self.limit
+                )))
             }
         }
         Ok(read)
@@ -790,6 +793,7 @@ pub fn unpack_package_with_options(
     let decoder = Limited {
         inner: BzDecoder::new(file),
         left: stream_cap.saturating_add(headers),
+        limit: stream_cap,
     };
     let mut tar = tar::Archive::new(decoder);
 
@@ -1684,7 +1688,9 @@ mod tests {
         tar.into_inner().unwrap().finish().unwrap();
 
         let err = refused(&archive).to_string();
-        assert!(err.contains("more bytes than the limit"), "{err}");
+        // 10 times the size of the archive.
+        let limit = 10 * std::fs::metadata(&archive).unwrap().len();
+        assert!(err.contains(&format!("limit of {limit} bytes")), "{err}");
     }
 
     #[cfg(unix)]

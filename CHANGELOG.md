@@ -2,6 +2,29 @@
 
 # Changelog
 
+## Unreleased
+
+Three additions to the plugin catalog (FIDIUS-T-0261). Code for 0.7.0 compiles with no
+change, and a native plugin that was built with 0.7.0 loads.
+
+### Changed
+
+- **Stricter:** `Catalog::load` refuses a build of a Rust package when the source digest
+  in its signed `build.json` is not the package digest of the version. The error is
+  `CatalogError::Mismatch` with the two digests. `Catalog::build` and `add_build` always
+  make them equal. So this can only refuse an entry that something else changed or
+  wrote, such as your own index. To correct it, publish a new version.
+- The error for an archive with very long names or headers says the limit in bytes.
+
+### Added
+
+- `CatalogBuilder::unpack_options` sets the limits of an unpacked package: its size, its
+  number of files, and its size against the archive. The type is `UnpackOptions`, also
+  in `fidius::catalog`. The defaults stay: 500 MiB, 10,000 and 10.
+- `Catalog::verified_library` gives the path of a verified library and does not load it,
+  for a host that loads in a different process. The value `VerifiedLibrary` keeps the
+  file from a prune of the cache, and has the digests of the library and of its source.
+
 ## 0.7.0 — the plugin catalog, and a host refuses a plugin that it cannot call safely
 
 A native plugin could run the wrong method, or end the host process, with no

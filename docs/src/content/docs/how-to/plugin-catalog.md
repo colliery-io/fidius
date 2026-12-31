@@ -73,6 +73,10 @@ let catalog = Catalog::builder()
   `.public` file, and `SigningKey::from_bytes(&bytes)` for a `.secret` file.
 - With no keys, `build` fails. For development, call `.allow_unsigned()`: then each
   person who can write to the storage can run code in your host.
+- An archive can unpack to 500 MiB, 10,000 files, and 10 times its own size. To
+  change a limit, call `.unpack_options(UnpackOptions { max_decompressed: 2 << 30,
+  ..UnpackOptions::default() })`. The limits count for a publish, a fetch, a build,
+  and the first load of a Python or WASM package. The error has the limit.
 - To give an egress policy, TLS roots or worker settings to each load, make a
   `PluginHost` with them and call `.host(plugin_host)`. Its `trusted_keys` and
   `require_signature` have no effect here: the keys of the catalog count.
@@ -199,6 +203,37 @@ the files in the cache again.
   `.cwasm`, because the sandbox does not hold it.
 - **Python**: a process can load one version of a package. To load a different one,
   restart the process. The error names both versions.
+
+## Load a library in a different process
+
+One process can fetch and verify a Rust plugin, and a different one, for example a
+worker with no network, can load it:
+
+```rust
+let library = catalog.verified_library("text-tools", "1.0.0").await?;
+let worker = start_worker(library.path())?;
+worker.wait_until_loaded()?;
+drop(library);
+```
+
+`verified_library` makes each check of `load` that is about the bytes, and does not
+load the library. A change of the bytes, a wrong signature, or a build of a different
+source is an error. The load in the worker still checks the interface.
+
+The check is about the bytes at the time of the call. Nothing checks the file again
+when the worker opens it. So:
+
+- **Keep the value** until each worker has the library open. After it drops, a
+  `prune_cache` can delete the file.
+- **Let nobody change the file** between the call and the open. The catalog keeps other
+  users out of the cache. It cannot keep out a process of the same user, or code that
+  a loaded native or Python plugin runs. If your plugins must not change each other,
+  give each group its own user and its own cache.
+- **Call it again** before you start a worker later. Do not store the path as verified.
+- Give `.cache(..)` an absolute path when the worker has a different working folder.
+
+`library.library_digest()` is the digest of the file, and `library.source_digest()` the
+one of the source that the builder compiled.
 
 ## Choose how versions work
 
