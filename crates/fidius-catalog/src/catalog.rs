@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ed25519_dalek::VerifyingKey;
-use fidius_core::package::PackageRuntime;
+use fidius_core::package::{PackageRuntime, UnpackOptions};
 use fidius_host::PluginHost;
 
 use crate::cache::Cache;
@@ -49,6 +49,7 @@ pub struct Catalog {
     pub(crate) blobs: Arc<dyn BlobStore>,
     pub(crate) cache: Cache,
     pub(crate) trust: Trust,
+    pub(crate) unpack: UnpackOptions,
     pub(crate) host: Arc<PluginHost>,
 }
 
@@ -61,6 +62,7 @@ pub struct CatalogBuilder {
     blobs: Option<Arc<dyn BlobStore>>,
     cache: Option<PathBuf>,
     trust: Trust,
+    unpack: UnpackOptions,
     host: Option<PluginHost>,
 }
 
@@ -112,6 +114,28 @@ impl CatalogBuilder {
         self
     }
 
+    /// The limits of each archive that this catalog unpacks: the size of all its
+    /// files in bytes (`max_decompressed`), their number (`max_entries`; a folder
+    /// that the archive names counts too), and how many times larger than the
+    /// archive they can be (`max_ratio`, 0 for no limit). Without this call, they
+    /// are the defaults of [`UnpackOptions`]: 500 MiB, 10,000 and 10.
+    ///
+    /// An archive above a limit fails with [`CatalogError::Package`], and the
+    /// error has the limit. This is so for a publish, a fetch, a build, and the
+    /// first load of a Python or WASM package. A package that is in the local
+    /// cache already loads with no unpack.
+    ///
+    /// ```ignore
+    /// .unpack_options(UnpackOptions {
+    ///     max_decompressed: 2 << 30,
+    ///     ..UnpackOptions::default()
+    /// })
+    /// ```
+    pub fn unpack_options(mut self, options: UnpackOptions) -> Self {
+        self.unpack = options;
+        self
+    }
+
     /// The host that loads the plugins. It has the settings for each load: the
     /// egress policy, the TLS roots, the async workers. Its search paths and its
     /// signature settings have no effect here. Without this call, it is a
@@ -141,6 +165,7 @@ impl CatalogBuilder {
             blobs: self.blobs.ok_or(missing("blobs"))?,
             cache: Cache::new(self.cache.ok_or(missing("cache"))?),
             trust: self.trust,
+            unpack: self.unpack,
             host: Arc::new(match self.host {
                 Some(host) => host,
                 None => PluginHost::builder().build().map_err(CatalogError::Load)?,

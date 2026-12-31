@@ -23,7 +23,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use fidius_catalog::{
     BlobRef, BlobStore, CatalogError, CatalogIndex, Digest, Entry, Name, NewBuild, SigningKey,
-    PLATFORM,
+    UnpackOptions, PLATFORM,
 };
 use fidius_core::descriptor::ABI_VERSION;
 use fidius_host::{LoadError, PluginHandle, PluginInterface, TypedClient};
@@ -446,6 +446,191 @@ async fn the_storage_cannot_choose_what_runs() {
     })
     .await;
     assert!(matches!(e, CatalogError::Mismatch { .. }), "{e}");
+}
+
+/// The entry of `hello@1.0.0`.
+async fn entry_of_hello(f: &Fixture) -> Entry {
+    let [namespace, name, version] = ["ns", "hello", "1.0.0"].map(|name| Name::new(name).unwrap());
+    let index = f.index();
+    let entry = index.resolve(&namespace, &name, Some(&version)).await;
+    entry.unwrap()
+}
+
+/// The builder signed the library of one source, and the entry names another.
+#[tokio::test]
+async fn a_build_of_a_different_source_does_not_load() {
+    let f = Fixture::new();
+    f.publish_native("hello", "1.0.0", smoke()).await;
+    let good = entry_of_hello(&f).await;
+    // Verified and in the cache, as a host before this check has it.
+    fill_cache(&f, "hello@1.0.0::ConfiguredGreeter").await;
+    let mut entry = good.clone();
+    entry.digest = Digest::of(b"another source");
+    f.overwrite(&entry).await;
+    let load = f.catalog();
+    let load = load.load_with::<GreeterClient>("hello@1.0.0::ConfiguredGreeter", greeting("x"));
+    let e = err(load.await);
+    assert!(
+        matches!(
+            e,
+            CatalogError::Mismatch {
+                field: "source digest",
+                ..
+            }
+        ),
+        "{e}"
+    );
+    let text = e.to_string();
+    for part in [
+        "hello@1.0.0",
+        &*good.digest.to_string(),
+        &*entry.digest.to_string(),
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+}
+
+fn is_mismatch(e: &CatalogError, name: &str) -> bool {
+    matches!(e, CatalogError::Mismatch { field, .. } if *field == name)
+}
+
+#[tokio::test]
+async fn gives_a_verified_library_with_no_load() {
+    let f = Fixture::new();
+    f.publish_native("hello", "1.0.0", smoke()).await;
+    let library = f.catalog();
+    let library = library.verified_library("hello", "1.0.0").await.unwrap();
+    assert!(library.path().starts_with(f.cache()));
+    let bytes = std::fs::read(library.path()).unwrap();
+    assert_eq!(bytes, std::fs::read(smoke()).unwrap());
+    assert_eq!(library.library_digest(), Digest::of(&bytes));
+    let entry = entry_of_hello(&f).await;
+    assert_eq!(library.source_digest(), entry.digest);
+    let loaded = fidius_host::loader::load_library(library.path()).unwrap();
+    assert!(!loaded.plugins.is_empty());
+
+    // These bytes cannot load. So the call did not try it.
+    let digest = f
+        .publish(package("noise", "1.0.0", "rust", "").path())
+        .await;
+    let build = NewBuild::for_this_platform("not a library", digest);
+    let catalog = f.catalog();
+    catalog
+        .add_build("noise", "1.0.0", build, Some(&builder()))
+        .await
+        .unwrap();
+    let e = err(catalog.load::<GreeterClient>("noise@1.0.0").await);
+    assert!(matches!(e, CatalogError::Load(_)), "{e}");
+    let library = catalog.verified_library("noise", "1.0.0").await.unwrap();
+    assert_eq!(std::fs::read(library.path()).unwrap(), b"not a library");
+}
+
+#[tokio::test]
+async fn a_verified_library_with_changed_bytes_is_refused() {
+    let f = Fixture::new();
+    f.publish_native("hello", "1.0.0", smoke()).await;
+    let catalog = f.catalog();
+    let get = || catalog.verified_library("hello", "1.0.0");
+    let library = get().await.unwrap();
+    let path = library.path().to_path_buf();
+    std::fs::write(&path, "evil").unwrap();
+    // A process can have it open, so the catalog does not replace it.
+    let e = err(get().await);
+    assert!(is_mismatch(&e, "library digest"), "{e}");
+    assert!(e.to_string().contains("hello@1.0.0"), "{e}");
+    // Now nobody uses it: it is fetched again.
+    drop(library);
+    let library = get().await.unwrap();
+    assert_eq!(library.path(), path);
+    assert_eq!(
+        Digest::of(&std::fs::read(&path).unwrap()),
+        library.library_digest()
+    );
+    drop(library);
+
+    // The checks of a load, each with a changed storage.
+    let good = entry_of_hello(&f).await;
+    let evil = Bytes::from_static(b"evil library");
+    f.blobs()
+        .put(&Digest::of(&evil), evil.clone())
+        .await
+        .unwrap();
+    let forge = |change: fn(&mut Entry)| {
+        let (f, mut entry) = (&f, good.clone());
+        change(&mut entry);
+        async move {
+            f.overwrite(&entry).await;
+            // A new cache: a host that never had the good one.
+            let cache = tempfile::TempDir::new().unwrap();
+            let new = f
+                .settings()
+                .cache(cache.path().join("cache"))
+                .author_keys([author().verifying_key()])
+                .builder_keys([builder().verifying_key()])
+                .build()
+                .unwrap();
+            err(new.verified_library("hello", "1.0.0").await)
+        }
+    };
+    let e = forge(|entry| entry.builds[0].library = BlobRef::of(b"evil library")).await;
+    assert!(is_mismatch(&e, "library digest"), "{e}");
+    let e = forge(|entry| entry.digest = Digest::of(b"another source")).await;
+    assert!(is_mismatch(&e, "source digest"), "{e}");
+    let e = forge(|entry| entry.builds[0].signature = None).await;
+    assert!(matches!(e, CatalogError::SignatureMissing { .. }), "{e}");
+}
+
+#[tokio::test]
+async fn a_prune_keeps_a_verified_library_until_it_drops() {
+    let f = Fixture::new();
+    f.publish_native("hello", "1.0.0", smoke()).await;
+    let library = f.catalog();
+    let library = library.verified_library("hello", "1.0.0").await.unwrap();
+    let path = library.path().to_path_buf();
+    let prune = || async { f.catalog().prune_cache(Duration::ZERO).await.unwrap().len() };
+    assert_eq!(prune().await, 0);
+    assert!(path.exists());
+    drop(library);
+    assert_eq!(prune().await, 1);
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn only_a_rust_package_with_a_build_has_a_verified_library() {
+    let f = Fixture::new();
+    f.publish(package("hello", "1.0.0", "rust", "").path())
+        .await;
+    let section = "[python]\nentry_module = \"m\"\n";
+    f.publish(package("script", "1.0.0", "python", section).path())
+        .await;
+    let catalog = f.catalog();
+    let e = err(catalog.verified_library("hello", "1.0.0").await);
+    assert!(matches!(e, CatalogError::NoBuild { .. }), "{e}");
+    let e = err(catalog.verified_library("script", "1.0.0").await);
+    assert!(matches!(e, CatalogError::NoBuilds { .. }), "{e}");
+    let e = err(catalog.verified_library("hello", "2.0.0").await);
+    assert!(matches!(e, CatalogError::VersionNotFound { .. }), "{e}");
+}
+
+/// A Python or WASM package unpacks at its first load.
+#[tokio::test]
+async fn the_unpack_limits_count_for_a_load() {
+    let f = Fixture::new();
+    let section = "[wasm]\ncomponent = \"m.wasm\"\n";
+    let dir = package("hello", "1.0.0", "wasm", section);
+    std::fs::write(dir.path().join("m.wasm"), "x").unwrap();
+    f.publish(dir.path()).await;
+    let limited = f.settings().author_keys([author().verifying_key()]);
+    let limited = limited.unpack_options(UnpackOptions {
+        max_entries: 2,
+        ..UnpackOptions::default()
+    });
+    let e = err(limited
+        .build()
+        .unwrap()
+        .load::<GreeterClient>("hello@1.0.0")
+        .await);
+    assert!(e.to_string().contains("more than 2 entries"), "{e}");
 }
 
 #[tokio::test]

@@ -60,7 +60,7 @@ pub use digest::Digest;
 pub use entry::{BlobRef, Build, Entry, Listed, Manifest, Package, PackageId};
 pub use error::CatalogError;
 pub use file::{FileBlobStore, FileIndex};
-pub use load::PLATFORM;
+pub use load::{VerifiedLibrary, PLATFORM};
 pub use manager::{CatalogManager, PluginManager, Unloaded};
 pub use name::{Name, PluginRef};
 pub use publish::{FetchedPackage, NewBuild, Publication};
@@ -70,6 +70,9 @@ pub use versioning::{Scheme, Versioning};
 
 /// The runtime of a package, in a [`ListFilter`] and of an [`Entry`].
 pub use fidius_core::package::PackageRuntime;
+
+/// The limits of an unpack, for [`CatalogBuilder::unpack_options`].
+pub use fidius_core::package::UnpackOptions;
 
 /// The key types of `ed25519-dalek` 2, in the keys of a catalog and as a
 /// [`Signer`].

@@ -211,7 +211,8 @@ impl Trust {
     /// `build.json`, and then that it names `expected` and `library`. Load
     /// exactly these bytes.
     ///
-    /// It does not compare the source digest, which is in the result.
+    /// It does not compare the source digest, which is in the result: the caller
+    /// does, with the entry.
     pub(crate) fn verify_build(
         &self,
         build: &SignedBuild,

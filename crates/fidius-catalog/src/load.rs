@@ -33,8 +33,8 @@ use fidius_host::{LoadError, LoadOptions, TypedClient};
 
 use crate::cache::Hold;
 use crate::files::{blocking, failed, read_if_present};
-use crate::publish::unpack;
-use crate::trust::{require, ExpectedBuild, SignedBuild};
+use crate::publish::{require_rust, unpack};
+use crate::trust::{require, BuildStatement, ExpectedBuild, SignedBuild};
 use crate::{Build, Catalog, CatalogError, Digest, Entry, Name, Package, PackageId, PluginRef};
 
 /// The target triple that this host is built for, such as
@@ -52,7 +52,7 @@ const SIGNATURE: &str = "build.sig";
 /// Puts what was fetched into an empty folder.
 type Fill = Box<dyn FnOnce(&Path) -> Result<(), CatalogError> + Send>;
 /// Checks a folder of the cache, and gives what to load from it.
-type Verify = Arc<dyn Fn(&Path) -> Result<PathBuf, CatalogError> + Send + Sync>;
+type Verify<T> = Arc<dyn Fn(&Path) -> Result<T, CatalogError> + Send + Sync>;
 
 /// The Python packages whose code ran in this process: the version and the
 /// package digest, by name. Not by namespace: the modules are the same for all.
@@ -95,6 +95,41 @@ pub(crate) struct Opened<C> {
     /// If the package has no other plugin, so that its name is not necessary.
     pub(crate) only: bool,
     pub(crate) runtime: PluginRuntimeKind,
+}
+
+/// The library of a Rust package in the local cache, verified and not loaded.
+/// See [`Catalog::verified_library`].
+#[derive(Debug)]
+pub struct VerifiedLibrary {
+    path: PathBuf,
+    statement: BuildStatement,
+    /// Keeps a prune of the cache away.
+    hold: Hold,
+}
+
+impl VerifiedLibrary {
+    /// The library file. The path starts with the folder of
+    /// [`CatalogBuilder::cache`](crate::CatalogBuilder::cache) as it was given:
+    /// give that an absolute path when a process with a different working folder
+    /// opens the file.
+    ///
+    /// The file can go away after this value drops.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The digest of the library file at the check.
+    pub fn library_digest(&self) -> Digest {
+        self.statement.library_digest
+    }
+
+    /// The package digest of the source that the builder compiled, from the
+    /// signed build. It is [`Entry::digest`] of the version. A host that checks
+    /// the author itself verifies the signature of the author over the 32 bytes
+    /// of this digest.
+    pub fn source_digest(&self) -> Digest {
+        self.statement.source_digest
+    }
 }
 
 fn library_file() -> String {
@@ -180,6 +215,48 @@ impl Catalog {
         Ok(self.open(wanted, options).await?.client)
     }
 
+    /// The library of a Rust package for this host, in the local cache and
+    /// verified, for a host that opens it in a different process or in its own
+    /// way. It fetches the library when the cache does not have it, and makes the
+    /// checks of [`Self::load`] on its bytes: the signature of the builder, the
+    /// package, the version, the platform, the ABI version, the source and the
+    /// digest of the library.
+    ///
+    /// It does not load the library, so no code of it runs. It does not know if
+    /// the library has a plugin or which interfaces it has: the load finds that
+    /// out. A Python or WASM package gives [`CatalogError::NoBuilds`].
+    ///
+    /// # Between the check and the use
+    ///
+    /// The check is about the bytes at the time of the call. The path is not
+    /// protected after it. So:
+    ///
+    /// - Keep the value until each process that needs the library has opened it.
+    ///   When it drops, a prune of the cache can delete the file.
+    /// - Let no process that you do not trust run as this user, or as root,
+    ///   between the call and the open: it can change the file. Other users
+    ///   cannot, on Unix. The code of a loaded native or Python plugin runs as
+    ///   this user too. If plugins must not change each other, give each trust
+    ///   zone its own user and cache.
+    /// - Call it again before a later open. Do not store the path as verified.
+    ///
+    /// ```ignore
+    /// let library = catalog.verified_library("blur", "1.2.0").await?;
+    /// let worker = start_worker(library.path())?;
+    /// worker.wait_until_loaded()?;
+    /// drop(library);
+    /// ```
+    pub async fn verified_library(
+        &self,
+        package: &str,
+        version: &str,
+    ) -> Result<VerifiedLibrary, CatalogError> {
+        let id = self.id(package, version)?;
+        let entry = self.resolve(&id).await?;
+        require_rust(&entry)?;
+        self.library(&id, &entry).await
+    }
+
     /// The version that `plugin` names, or the active one.
     pub(crate) async fn find(&self, plugin: &str) -> Result<Wanted, CatalogError> {
         let PluginRef {
@@ -230,7 +307,10 @@ impl Catalog {
         options: LoadOptions,
     ) -> Result<Opened<C>, CatalogError> {
         let (path, hold) = match entry.runtime() {
-            PackageRuntime::Rust => self.library(&id, &entry).await?,
+            PackageRuntime::Rust => {
+                let library = self.library(&id, &entry).await?;
+                (library.path, library.hold)
+            }
             _ => self.package(&id, &entry).await?,
         };
 
@@ -279,17 +359,19 @@ impl Catalog {
         // The key is the digest that the author signed, not the one of the
         // archive: two archives can have the same files.
         let (trust, id, key) = (self.trust.clone(), id.clone(), entry.digest);
-        let verify: Verify = Arc::new(move |dir| {
+        let verify: Verify<PathBuf> = Arc::new(move |dir| {
             let package = dir.join(PACKAGE);
             let (_, digest) = trust.verify_package(&package, &id)?;
             require(|| format!("the package {id}"), "digest", &key, &digest)?;
             Ok(package)
         });
         let archive = entry.archive.digest;
+        let limits = &self.unpack;
         let fetch = || async move {
             let bytes = self.blobs.get(&archive).await?;
+            let limits = limits.clone();
             let fill: Fill = Box::new(move |dir| {
-                let package = unpack(&bytes, dir)?;
+                let package = unpack(&bytes, dir, &limits)?;
                 fs::rename(&package, dir.join(PACKAGE)).map_err(failed("rename", &package))
             });
             Ok(fill)
@@ -302,7 +384,7 @@ impl Catalog {
         &self,
         id: &PackageId,
         entry: &Entry,
-    ) -> Result<(PathBuf, Hold), CatalogError> {
+    ) -> Result<VerifiedLibrary, CatalogError> {
         let build = entry
             .build(PLATFORM, ABI_VERSION)
             .ok_or_else(|| CatalogError::NoBuild {
@@ -321,8 +403,8 @@ impl Catalog {
             signature,
             ..
         } = build.clone();
-        let (trust, id) = (self.trust.clone(), id.clone());
-        let verify: Verify = Arc::new(move |dir| {
+        let (trust, id, source) = (self.trust.clone(), id.clone(), entry.digest);
+        let verify: Verify<(PathBuf, BuildStatement)> = Arc::new(move |dir| {
             let path = dir.join(library_file());
             let read = |path: &Path| fs::read(path).map_err(failed("read", path));
             let signed = SignedBuild {
@@ -335,8 +417,10 @@ impl Catalog {
                 platform: PLATFORM,
                 abi_version: ABI_VERSION,
             };
-            trust.verify_build(&signed, &read(&path)?, expected)?;
-            Ok(path)
+            let statement = trust.verify_build(&signed, &read(&path)?, expected)?;
+            let what = || expected.to_string();
+            require(what, "source digest", &source, &statement.source_digest)?;
+            Ok((path, statement))
         });
         let fetch = || async move {
             let library = self.blobs.get(&library.digest).await?;
@@ -360,18 +444,25 @@ impl Catalog {
         // The statement names the package, the version and the library. Two
         // versions can have the same library.
         let key = format!("{} {:?}", statement.digest, signature.map(|s| s.digest));
-        self.cached(Digest::of(key.as_bytes()), fetch, verify).await
+        let key = Digest::of(key.as_bytes());
+        let ((path, statement), hold) = self.cached(key, fetch, verify).await?;
+        Ok(VerifiedLibrary {
+            path,
+            statement,
+            hold,
+        })
     }
 
     /// The cache entry `key`, verified and held. Fetches it when it is not in
     /// the cache, or when it does not verify and no process uses it.
-    async fn cached<F>(
+    async fn cached<F, T>(
         &self,
         key: Digest,
         fetch: impl Fn() -> F,
-        verify: Verify,
-    ) -> Result<(PathBuf, Hold), CatalogError>
+        verify: Verify<T>,
+    ) -> Result<(T, Hold), CatalogError>
     where
+        T: Send + 'static,
         F: std::future::Future<Output = Result<Fill, CatalogError>>,
     {
         let mut fetches = 0;
@@ -395,7 +486,7 @@ impl Catalog {
             }
             let (path, check) = (self.cache.path(&key), Arc::clone(&verify));
             let error = match blocking(move || check(&path)).await {
-                Ok(path) => return Ok((path, hold)),
+                Ok(verified) => return Ok((verified, hold)),
                 Err(e) => e,
             };
             drop(hold);

@@ -25,7 +25,7 @@ use bytes::Bytes;
 use fidius_catalog::{
     BlobRef, BlobStore, Build, Catalog, CatalogBuilder, CatalogError, CatalogIndex, Digest, Entry,
     FileBlobStore, FileIndex, ListFilter, Listed, Name, NewBuild, Package, PackageId, Published,
-    Signer, SigningKey, Versioning,
+    Signer, SigningKey, UnpackOptions, Versioning,
 };
 use fidius_core::package::{pack_package, package_digest, PackageError};
 
@@ -372,6 +372,77 @@ async fn a_refused_archive_stores_nothing() {
         }
     }
     f.assert_empty().await;
+}
+
+#[tokio::test]
+async fn the_unpack_limits_of_the_host_count() {
+    let f = Fixture::new();
+    let limited = |options| {
+        let settings = f.settings().author_keys([author().verifying_key()]);
+        settings.unpack_options(options).build().unwrap()
+    };
+    let defaults = UnpackOptions::default;
+    let size = limited(UnpackOptions {
+        max_decompressed: 100,
+        ..defaults()
+    });
+    // The package has three files, with its signature.
+    let entries = |max_entries| {
+        limited(UnpackOptions {
+            max_entries,
+            ..defaults()
+        })
+    };
+    let dir = package("rust");
+    let archive = signed_archive(dir.path(), &author());
+    let two = entries(2);
+    for (catalog, limit) in [(&size, "limit of 100 bytes"), (&two, "more than 2 entries")] {
+        let e = catalog.publish_archive::<Any>(archive.clone()).await;
+        let e = e.unwrap_err().to_string();
+        assert!(e.contains(limit), "{e}");
+        let e = catalog.publish_folder::<Any>(dir.path(), None).await;
+        let e = e.unwrap_err().to_string();
+        assert!(e.contains(limit), "{e}");
+    }
+    f.assert_empty().await;
+
+    entries(3).publish_archive::<Any>(archive).await.unwrap();
+    let dest = f.tmp.path().join("source");
+    for (catalog, limit) in [(&size, "limit of 100 bytes"), (&two, "more than 2 entries")] {
+        let e = catalog.fetch("blur", "1.2.0", &dest).await.unwrap_err();
+        assert!(e.to_string().contains(limit), "{e}");
+        assert!(all_files(&dest).is_empty(), "no source is left");
+    }
+    entries(3).fetch("blur", "1.2.0", &dest).await.unwrap();
+}
+
+/// A host can also raise a limit.
+#[tokio::test]
+async fn a_package_above_the_default_limits_needs_other_ones() {
+    let f = Fixture::new();
+    let dir = package("rust");
+    write(dir.path(), "zeros", &"0".repeat(1 << 20));
+    let archive = signed_archive(dir.path(), &author());
+    let e = f.catalog().publish_archive::<Any>(archive.clone()).await;
+    let e = e.unwrap_err();
+    assert!(
+        matches!(
+            e,
+            CatalogError::Package(PackageError::SizeLimitExceeded { .. })
+        ),
+        "{e}"
+    );
+    let settings = f.settings().author_keys([author().verifying_key()]);
+    let raised = settings.unpack_options(UnpackOptions {
+        max_ratio: 0,
+        ..UnpackOptions::default()
+    });
+    raised
+        .build()
+        .unwrap()
+        .publish_archive::<Any>(archive)
+        .await
+        .unwrap();
 }
 
 #[cfg(unix)]

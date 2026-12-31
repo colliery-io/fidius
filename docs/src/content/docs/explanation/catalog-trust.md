@@ -37,7 +37,8 @@ my host". This page says how the catalog answers it, and what it does not cover.
 `build.json` names the package, the version, the platform, the fidius ABI version,
 and the digests of the source and of the library. The builder says with its
 signature that it verified the source and compiled this library from it. A host
-cannot check that. `Catalog::build` does it in the right order. A builder that uses
+cannot check that. It can only check that the source digest is the one of the version.
+`Catalog::build` does it in the right order. A builder that uses
 `add_build` must do it itself.
 
 The two lists are separate. The key of an author cannot sign native code, unless you
@@ -55,6 +56,10 @@ trusted key did not sign:
 - **The library of a different package, version or platform** has a `build.json` that
   does not match what the host asked for. The host compares it with its own values,
   not with those of the index.
+- **The build of a different source** has a `build.json` with a different source
+  digest than the entry of the version. The host refuses it. The digest of the entry
+  comes from the index, so this check finds a mixed-up entry. It does not prove who
+  the author is.
 - **A removed signature** is an error, unless the catalog has `allow_unsigned`. A
   wrong signature is always an error.
 - **Extra files in a package** are refused when the signature does not cover them: a
@@ -69,7 +74,8 @@ restart each host: a plugin that is loaded stays loaded.
 
 - **The key of an author**: the Python and WASM packages of that author do not load
   any more. The Rust packages **still load**, because a host verifies the builder.
-  Remove their versions.
+  Remove their versions. A host that must stop them by itself can keep the signature of
+  the author, and verify it over `source_digest()` of a `verified_library`.
 - **The key of a builder**: no library that it signed loads. Sign the good ones again
   with a new key.
 
@@ -91,8 +97,11 @@ it back, with its good signature.
   not share plugins, trust different keys in each namespace.
 - **The builder.** A stolen builder key can sign any library.
 - **The cache.** A process of the same user can change a file after the check and
-  before the load. On Unix, the catalog keeps other users
-  out of the folder.
+  before the load. The code of a loaded native or Python plugin is in such a process.
+  On Unix, the catalog keeps other users out of the folder. With
+  `Catalog::verified_library`, your own code is between the check and the load, so this
+  time is longer: see
+  [Load a library in a different process](../../how-to/plugin-catalog/#load-a-library-in-a-different-process).
 - **What a good plugin does.** A signature says who made a plugin, not that it is
   safe. A native or Python plugin can do all that the host can.
 - **What a WASM plugin asks for.** WASM has a sandbox, but the author writes the

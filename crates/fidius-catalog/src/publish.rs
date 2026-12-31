@@ -26,7 +26,7 @@ use bytes::Bytes;
 use fidius_core::descriptor::ABI_VERSION;
 use fidius_core::package::{
     load_manifest, load_manifest_untyped, pack_package, package_digest, prepare_package,
-    unpack_package, PackageError, PackageRuntime,
+    unpack_package_with_options, PackageError, PackageRuntime, UnpackOptions,
 };
 use fidius_host::loader::load_library;
 use fidius_host::package::build_package_isolated;
@@ -266,7 +266,7 @@ impl Catalog {
             // The archive names its own folder, and nothing is verified yet. So
             // it unpacks where nothing else is.
             let work = temporary_dir(Some(&dest))?;
-            let unpacked = unpack(&archive, work.path())?;
+            let unpacked = unpack(&archive, work.path(), &catalog.unpack)?;
             let (manifest, digest) = catalog.trust.verify_package(&unpacked, &id)?;
             require(|| id.to_string(), "digest", &entry.digest, &digest)?;
             let dir = dest.join(format!("{}-{}", id.name, id.version));
@@ -382,7 +382,7 @@ impl Catalog {
         self.keep(&blobs).await
     }
 
-    async fn resolve(&self, id: &PackageId) -> Result<Entry, CatalogError> {
+    pub(crate) async fn resolve(&self, id: &PackageId) -> Result<Entry, CatalogError> {
         self.index
             .resolve(&id.namespace, &id.name, Some(&id.version))
             .await
@@ -477,7 +477,7 @@ impl Catalog {
     /// Unpack an archive into a folder that goes away, and check all of it.
     fn check_archive<M: DeserializeOwned>(&self, archive: Bytes) -> Result<Checked, CatalogError> {
         let work = temporary_dir(None)?;
-        let dir = unpack(&archive, work.path())?;
+        let dir = unpack(&archive, work.path(), &self.unpack)?;
         let claimed = load_manifest_untyped(&dir).map_err(CatalogError::Package)?;
         let id = self.id(&claimed.package.name, &claimed.package.version)?;
         let (manifest, digest) = self.trust.verify_package(&dir, &id)?;
@@ -489,7 +489,7 @@ impl Catalog {
 }
 
 /// Python and WASM packages have no builds.
-fn require_rust(entry: &Entry) -> Result<(), CatalogError> {
+pub(crate) fn require_rust(entry: &Entry) -> Result<(), CatalogError> {
     match entry.runtime() {
         PackageRuntime::Rust => Ok(()),
         runtime => Err(CatalogError::NoBuilds {
@@ -516,13 +516,17 @@ fn temporary_dir(parent: Option<&Path>) -> Result<tempfile::TempDir, CatalogErro
     .map_err(|e| CatalogError::storage("make a temporary folder", e))
 }
 
-/// Unpack an archive into `dest`, with the limits of fidius. The archive names
-/// the folder, and one of that name is deleted. So `dest` must be empty.
-pub(crate) fn unpack(archive: &[u8], dest: &Path) -> Result<PathBuf, CatalogError> {
+/// Unpack an archive into `dest`. The archive names the folder, and one of that
+/// name is deleted. So `dest` must be empty.
+pub(crate) fn unpack(
+    archive: &[u8],
+    dest: &Path,
+    limits: &UnpackOptions,
+) -> Result<PathBuf, CatalogError> {
     let file = tempfile::NamedTempFile::new()
         .map_err(|e| CatalogError::storage("make a temporary file", e))?;
     fs::write(file.path(), archive).map_err(failed("write", file.path()))?;
-    unpack_package(file.path(), dest).map_err(CatalogError::Package)
+    unpack_package_with_options(file.path(), dest, limits).map_err(CatalogError::Package)
 }
 
 /// The time of each file goes into the archive. With one fixed time (in 2001),
