@@ -2,7 +2,7 @@
 
 # Changelog
 
-## Unreleased
+## 0.7.1 — unpack limits and a verified library for the plugin catalog
 
 Three additions to the plugin catalog (FIDIUS-T-0261). Code for 0.7.0 compiles with no
 change, and a native plugin that was built with 0.7.0 loads.
