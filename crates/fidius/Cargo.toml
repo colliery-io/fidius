@@ -1,6 +1,6 @@
 [package]
 name = "fidius"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 description = "Fidius — a Rust plugin framework for trait-to-dylib plugin systems"
 license = "Apache-2.0"
@@ -35,7 +35,7 @@ catalog-postgres = ["catalog", "fidius-catalog/postgres"]
 catalog-object-store = ["catalog", "fidius-catalog/object-store"]
 
 [dependencies]
-fidius-core = { path = "../fidius-core", version = "0.7.0" }
-fidius-macro = { path = "../fidius-macro", version = "0.7.0" }
-fidius-host = { path = "../fidius-host", version = "0.7.0", optional = true }
-fidius-catalog = { path = "../fidius-catalog", version = "0.7.0", optional = true }
+fidius-core = { path = "../fidius-core", version = "0.7.1" }
+fidius-macro = { path = "../fidius-macro", version = "0.7.1" }
+fidius-host = { path = "../fidius-host", version = "0.7.1", optional = true }
+fidius-catalog = { path = "../fidius-catalog", version = "0.7.1", optional = true }

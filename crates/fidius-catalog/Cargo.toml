@@ -1,6 +1,6 @@
 [package]
 name = "fidius-catalog"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 description = "The plugin catalog of Fidius: storage for published plugins"
 license = "Apache-2.0"
@@ -21,8 +21,8 @@ object-store = ["dep:object_store", "dep:futures", "tokio/time"]
 postgres = ["dep:diesel", "dep:deadpool-diesel"]
 
 [dependencies]
-fidius-core = { path = "../fidius-core", version = "0.7.0" }
-fidius-host = { path = "../fidius-host", version = "0.7.0" }
+fidius-core = { path = "../fidius-core", version = "0.7.1" }
+fidius-host = { path = "../fidius-host", version = "0.7.1" }
 async-trait = { workspace = true }
 # In the signatures of `BlobStore`.
 bytes = "1"
